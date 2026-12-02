@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
@@ -88,6 +89,18 @@ func surfaceWindow(t *testing.T, b *Backend, h *fakeHost) (*window, *surfaceEven
 		w.width, w.height = 400, 800
 	})
 	return w, wh
+}
+
+// settle waits until the main thread has handled the events the host sent,
+// as onMain does not: what it runs may come before them. They are handled in
+// order, so the answer to one more, of no window, comes after them.
+func settle(h *fakeHost) {
+	h.onUI(func() {
+		deliver(encodeEvent(func(wr *wire.Writer) {
+			wr.Uvarint(wire.EventAccessibilityTree)
+			wr.Int(0)
+		}), true)
+	})
 }
 
 // The keyboard edits the document through its client, by UTF-16 offsets, and
@@ -191,7 +204,7 @@ func TestNoFramesInBackground(t *testing.T) {
 				wr.Int(w.id)
 			}), true)
 		})
-		onMain(b, func() {})
+		settle(h)
 	}
 	bg := func(on bool) {
 		h.onUI(func() {
@@ -229,7 +242,7 @@ func TestRefreshesArePaced(t *testing.T) {
 			wr.Int(w.id)
 		}), true)
 	})
-	onMain(b, func() {})
+	settle(h)
 	onMain(b, func() { w.s.FrameNow() })
 	wh.mu.Lock()
 	defer wh.mu.Unlock()
@@ -414,7 +427,7 @@ func TestResizeRenewsSurface(t *testing.T) {
 					wr.Float(refresh)
 				}), true)
 			})
-			onMain(b, func() {})
+			settle(h)
 		}
 		changed(7, 400, 800, 60)
 		changed(7, 400, 800, 120)
@@ -430,5 +443,49 @@ func TestResizeRenewsSurface(t *testing.T) {
 			t.Fatalf("android %v: %d renewals after a rotation, want %d", android, n, want)
 		}
 		renewsOnResize = was
+	}
+}
+
+// A change of light or dark that came while the app was in the background
+// with no window to hear it, as the app's own choice in a process Android
+// started without one (an always-on VPN), is told as the app comes back.
+func TestThemeChangedInBackground(t *testing.T) {
+	b, h, a := startBackendApp(t)
+	var dark atomic.Bool
+	h.answer = func(op uint64, r *wire.Reader) []byte {
+		if op != wire.CallTheme {
+			return nil
+		}
+		var w wire.Writer
+		w.Bool(dark.Load())
+		w.Int(0)
+		w.Bool(false)
+		w.Bool(false)
+		w.Bool(false)
+		w.Float(1)
+		return w.Buf
+	}
+	bg := func(on bool) {
+		h.onUI(func() {
+			deliver(encodeEvent(func(wr *wire.Writer) {
+				wr.Uvarint(wire.EventBackground)
+				wr.Bool(on)
+			}), true)
+		})
+		settle(h)
+	}
+	bg(true)
+	dark.Store(true)
+	bg(false)
+	var isDark bool
+	onMain(b, func() { isDark = b.Theme().IsDark() })
+	if !isDark || a.themes.Load() != 1 {
+		t.Fatalf("dark %v, told %d times", isDark, a.themes.Load())
+	}
+	// Coming back with no change tells nothing.
+	bg(true)
+	bg(false)
+	if n := a.themes.Load(); n != 1 {
+		t.Errorf("told %d times", n)
 	}
 }

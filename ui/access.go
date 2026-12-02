@@ -192,6 +192,11 @@ const (
 	// when a window has several. Screen readers list it among the
 	// window's landmarks, and jump to it.
 	RoleComplementary
+	// RoleForm is the landmark holding a form, a sign-in pane or a
+	// settings sheet, as HTML's form: a landmark with a Label, and a
+	// group without one, as ARIA's rule for a form. Screen readers list
+	// it among the window's landmarks, and jump to it.
+	RoleForm
 )
 
 // tabular reports whether elements of a role hold rows of cells: tables,
@@ -480,7 +485,7 @@ func (e *node) Multiselectable(on bool) *node {
 // a menu that keeps the focus itself, as a combobox's input does. Call it
 // once d is built, inside the element or in its popup.
 func (e *node) ActiveDescendant(d *node) *node {
-	e.activeDescendant = d
+	e.activeDescendant = refTo(d)
 	return e
 }
 
@@ -500,8 +505,8 @@ func (e *node) RoleDescription(s string) *node {
 // narrows. Screen readers offer to move to it. Call it once target is
 // built, once for each element it controls.
 func (e *node) Controls(target *node) *node {
-	if target != nil && !slices.Contains(e.controls, target) {
-		e.controls = append(e.controls, target)
+	if target != nil && !slices.Contains(e.controls, refTo(target)) {
+		e.controls = append(e.controls, refTo(target))
 	}
 	return e
 }
@@ -599,6 +604,8 @@ func (e *node) accessRole() (platform.AccessRole, bool) {
 		return platform.RoleContentInfo, true
 	case RoleComplementary:
 		return platform.RoleComplementary, true
+	case RoleForm:
+		return platform.RoleForm, true
 	default:
 		return platform.AccessRole(e.role - RoleGroup), true
 	}
@@ -640,7 +647,8 @@ func leafRole(r platform.AccessRole) bool {
 		platform.RoleListItem, platform.RoleToolbar, platform.RoleRadioGroup, platform.RoleMenu, platform.RoleMenuBar, platform.RoleHeading, platform.RoleLink, platform.RoleNavigation,
 		platform.RoleRegion, platform.RoleLog, platform.RoleTimer, platform.RoleAlert, platform.RoleSearch,
 		platform.RoleArticle, platform.RoleGrid, platform.RoleTreeGrid, platform.RoleDeletion, platform.RoleInsertion, platform.RoleTabPanel,
-		platform.RoleMain, platform.RoleBanner, platform.RoleContentInfo, platform.RoleComplementary:
+		platform.RoleMain, platform.RoleBanner, platform.RoleContentInfo, platform.RoleComplementary,
+		platform.RoleForm:
 		return false
 	}
 	return true
@@ -769,7 +777,7 @@ func (rt *engine) accessTree() *platform.AccessTree {
 			}
 		}
 		// A combobox has the focus for the option its arrows are on.
-		if focused != nil && focused.activeDescendant != nil {
+		if focused != nil && focused.activeDescendant.id != 0 {
 			focus = focused.activeDescendant.id
 		}
 		for _, id := range []uint64{focus, rt.focused} {
@@ -925,7 +933,7 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 	for _, c := range e.controls {
 		n.Controls = append(n.Controls, c.id)
 	}
-	if f := e.nameFrom; f != nil {
+	if f := e.resolve(e.nameFrom); f != nil {
 		switch {
 		case n.Label == "" || e.labelledBy && f.nameOf() != "":
 			n.Label = f.nameOf()
@@ -963,8 +971,8 @@ func (rt *engine) accessDetails(e *node, n *platform.AccessNode) {
 		// node of its own.
 		n.Label = e.text
 	}
-	if n.Role == platform.RoleRegion && n.Label == "" {
-		n.Role = platform.RoleGroup // only a region with a name is a landmark
+	if (n.Role == platform.RoleRegion || n.Role == platform.RoleForm) && n.Label == "" {
+		n.Role = platform.RoleGroup // only a region or form with a name is a landmark
 	}
 	switch e.checked {
 	case 2:
@@ -1131,7 +1139,9 @@ func accessRelations(e *node, n *platform.AccessNode) {
 	var desc innerTexts
 	for _, d := range e.describedBy {
 		n.DescribedBy = append(n.DescribedBy, d.id)
-		desc.add(d.describes())
+		if t := e.resolve(d); t != nil {
+			desc.add(t.describes())
+		}
 	}
 	n.Description = joinDescription(n.Description, desc.String())
 	if !e.invalid {
@@ -1140,7 +1150,9 @@ func accessRelations(e *node, n *platform.AccessNode) {
 	var msg innerTexts
 	for _, m := range e.errorMessage {
 		n.ErrorMessage = append(n.ErrorMessage, m.id)
-		msg.add(m.describes())
+		if t := e.resolve(m); t != nil {
+			msg.add(t.describes())
+		}
 	}
 	n.Description = joinDescription(msg.String(), n.Description)
 }

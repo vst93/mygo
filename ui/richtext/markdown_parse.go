@@ -13,8 +13,8 @@ import (
 // lists and task lists, quotations, blocks of code, bold, italic,
 // strikethrough, code, links, images, and the HTML tags of these marks
 // and of underlines, <u>. A list item's paragraphs after its first are
-// indented under it; a table's rows are paragraphs of their cells apart
-// by tabs, the header's bold. Math, which the editor does not show, stays
+// indented under it; a table's rows are rows (ParagraphStyle.Row), their
+// cells apart by tabs. Math, which the editor does not show, stays
 // as written: \[ is an escaped bracket, as everywhere but in math.
 func ParseMarkdown(s string) Text {
 	// Invalid UTF-8 becomes U+FFFD: the halves of a broken sequence,
@@ -189,7 +189,8 @@ func (m *mdReader) block(i int, st ParagraphStyle, depth int) {
 	case parser.Paragraph:
 		m.inlinePara(st, m.d.Inlines(i))
 	case parser.Heading:
-		st.Heading = b.Level
+		// A heading is no item, as SetHeading and ParseHTML make it.
+		st.Heading, st.List, st.Checked = b.Level, NoList, false
 		m.inlinePara(st, m.d.Inlines(i))
 	case parser.CodeBlock:
 		st.CodeBlock, st.Heading = true, 0
@@ -230,25 +231,40 @@ func (m *mdReader) block(i int, st ParagraphStyle, depth int) {
 			ist := ParagraphStyle{List: kind, Indent: depth + 1, Quote: st.Quote, QuoteDepth: st.QuoteDepth}
 			if task := m.d.Block(it).Task; task != parser.NoTask {
 				ist.List, ist.Checked = Tasks, task == parser.Checked
+			} else if checked, ok := m.bareTask(it); ok {
+				ist.List, ist.Checked = Tasks, checked
 			}
 			m.item(it, ist, depth+1)
 		}
 	case parser.Table:
+		// A row a paragraph, its cells apart by tabs, as many as the
+		// header has: GitHub's tables pad short rows and drop what's past.
+		cols := columnsOf(b.Align)
+		cell := func(s string, a Attributes) { m.b.add(cellText(s), a) }
 		for row := range m.d.Children(i) {
-			m.b.start(st)
-			var a Attributes
+			rs := st
+			rs.Heading, rs.Row, rs.Columns = 0, BodyRow, cols
 			if m.d.Block(row).Header {
-				a.Weight = 700
+				rs.Row = HeaderRow
 			}
-			first := true
-			for cell := range m.d.Children(row) {
-				if !first {
-					m.b.add("\t", a)
+			m.b.start(rs)
+			k := 0
+			for c := range m.d.Children(row) {
+				if k >= len(cols) {
+					break
 				}
-				first = false
+				if k > 0 {
+					m.b.add(string(CellSeparator), Attributes{})
+				}
+				k++
 				m.html = [4]int{}
-				in := m.d.Inlines(cell)
-				m.inlines(in, 0, len(in), a, m.b.add)
+				in := m.d.Inlines(c)
+				m.inlines(in, 0, len(in), Attributes{}, cell)
+			}
+			for ; k < len(cols); k++ {
+				if k > 0 {
+					m.b.add(string(CellSeparator), Attributes{})
+				}
 			}
 		}
 	case parser.FootnoteDefinition:
@@ -273,6 +289,10 @@ func (m *mdReader) item(i int, ist ParagraphStyle, depth int) {
 		b := m.d.Block(k)
 		if first {
 			first = false
+			if _, ok := m.bareTask(i); ok {
+				m.b.start(ist)
+				continue
+			}
 			if b.Kind == parser.Paragraph || b.Kind == parser.Heading {
 				m.block(k, ist, depth)
 				continue
@@ -286,6 +306,28 @@ func (m *mdReader) item(i int, ist ParagraphStyle, depth int) {
 	if first {
 		m.b.start(ist)
 	}
+}
+
+// bareTask reports whether list item i is an empty task, [ ] or [x] with
+// nothing after, as Markdown writes one: GitHub reads it as text, as it
+// asks for text after the check box.
+func (m *mdReader) bareTask(i int) (checked, ok bool) {
+	if m.d.Block(i).Task != parser.NoTask {
+		return false, false
+	}
+	for k := range m.d.Children(i) {
+		if m.d.Block(k).Kind != parser.Paragraph || m.d.LineCount(k) != 1 {
+			return false, false
+		}
+		switch line, _ := m.d.Line(k, 0); strings.TrimSpace(line) {
+		case "[ ]":
+			return false, true
+		case "[x]", "[X]":
+			return true, true
+		}
+		return false, false
+	}
+	return false, false
 }
 
 // inlinePara adds a paragraph of inlines in style st; a hard line break

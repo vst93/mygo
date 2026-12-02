@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.fonts.FontStyle
+import android.graphics.fonts.SystemFonts
 import android.os.Build
 import java.io.File
 import java.nio.ByteBuffer
@@ -29,6 +31,55 @@ object Text {
     private val bounds = Rect()
     private var bitmap: Bitmap? = null
 
+    private val systemMono: Typeface by lazy {
+        if (isMonospaced(Typeface.MONOSPACE)) return@lazy Typeface.MONOSPACE
+        if (Build.VERSION.SDK_INT >= 29) {
+            val candidates = try {
+                SystemFonts.getAvailableFonts()
+                    .filter { f ->
+                        val name = f.file?.name?.lowercase() ?: return@filter false
+                        name.contains("mono") && f.style.slant == FontStyle.FONT_SLANT_UPRIGHT
+                    }
+                    .sortedBy { abs(it.style.weight - FontStyle.FONT_WEIGHT_NORMAL) }
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            for (font in candidates) {
+                val file = font.file ?: continue
+                try {
+                    val tf = Typeface.createFromFile(file)
+                    if (isMonospaced(tf)) return@lazy tf
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        for (path in arrayOf(
+            "/system/fonts/DroidSansMono.ttf",
+            "/system/fonts/RobotoMono-Regular.ttf",
+            "/system/fonts/CutiveMono.ttf",
+        )) {
+            val file = File(path)
+            if (file.isFile) {
+                try {
+                    val tf = Typeface.createFromFile(file)
+                    if (isMonospaced(tf)) return@lazy tf
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        Typeface.MONOSPACE
+    }
+
+    private fun isMonospaced(tf: Typeface): Boolean {
+        val p = Paint().apply {
+            typeface = tf
+            textSize = 100f
+        }
+        val wi = p.measureText("i")
+        val ww = p.measureText("W")
+        return wi > 0f && abs(ww - wi) < 0.5f
+    }
+
     /** The typeface of a CSS-like list of families, at a weight. */
     private fun typeface(families: String, weight: Long, italic: Boolean): Typeface {
         val key = "$families|$weight|$italic"
@@ -39,7 +90,7 @@ object Text {
             base = registered[f]?.let { nearest(it, weight, italic) } ?: when (f.lowercase()) {
                 "", "system-ui", "sans-serif", "ui-sans-serif", "-apple-system" -> Typeface.SANS_SERIF
                 "serif", "ui-serif" -> Typeface.SERIF
-                "monospace", "ui-monospace" -> Typeface.MONOSPACE
+                "monospace", "ui-monospace" -> systemMono
                 else -> Typeface.create(f, Typeface.NORMAL).takeIf { it != Typeface.DEFAULT }
             }
             if (base != null) break
@@ -132,7 +183,19 @@ object Text {
         val p = set(c.family, c.size, c.weight, c.italic, c.noKern)
         val chars = c.text.toCharArray()
         val out = FloatArray(chars.size)
-        p.getTextRunAdvances(chars, 0, chars.size, 0, chars.size, c.rtl, out, 0)
+        if (Build.VERSION.SDK_INT >= 29) {
+            p.getTextRunAdvances(chars, 0, chars.size, 0, chars.size, c.rtl, out, 0)
+        } else {
+            // Before Android 10 only the pen at each offset of the run is
+            // public: the advances are their differences, which sum to the
+            // same pens at the clusters' bounds.
+            var pen = 0f
+            for (i in chars.indices) {
+                val next = p.getRunAdvance(chars, 0, chars.size, 0, chars.size, c.rtl, i + 1)
+                out[i] = next - pen
+                pen = next
+            }
+        }
         val r = TextAdvancesReply()
         r.advances = DoubleArray(out.size) { out[it].toDouble() }
         return r

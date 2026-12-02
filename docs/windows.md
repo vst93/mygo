@@ -43,6 +43,7 @@ on the screen. Sizes and positions are in device-independent pixels.
 | `Content` | shows [native UI](ui/README.md) that MyGo draws, instead of a page |
 | `Width`, `Height` | the size of the window, or of what it shows with `UseContentSize` |
 | `X`, `Y` | the top-left corner; the window is centered when both are 0 |
+| `Position` | the top-left corner, taken as given even at 0, 0: the window is never centered, and `X`, `Y` are ignored |
 | `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight` | limits of resizing; 0 means none |
 | `FitContent` | sizes the page area to its page's content, and follows it, within the limits above, as a [flyout's](#size-a-flyout-to-its-content) |
 | `StateKey` | remembers the window's bounds and state under this key, see [below](#remember-where-windows-were) |
@@ -56,11 +57,11 @@ on the screen. Sizes and positions are in device-independent pixels.
 | `HideWindowButtons` | hides the window buttons of a hidden title bar, which keeps its resizing top edge, shadow and corners: the page draws its own and calls `Minimize`, `Maximize`, `Unmaximize` and `Close` |
 | `Transparent`, `Vibrancy` | a transparent window, and the material behind a transparent page or [native UI](ui/windows.md) (macOS, Windows 11 22H2): `VibrancyGlass` and `VibrancyGlassClear` are macOS 26's Liquid Glass. On Windows, a transparent window of native UI shows what is behind it where it draws nothing, and a window with a material has no menu bar: Alt and F10 open its menus in a popup |
 | `VibrancyTint` | tints Liquid Glass, in CSS syntax such as `"rgba(0, 122, 255, 0.3)"` or `"light-dark(...)"`; other materials and platforms ignore it (macOS 26). `SetVibrancyTint` changes it later |
-| `CornerRadius` | rounds a frameless window's corners: its content and material are cut to them on macOS, and Windows 11 gives it its own rounded corners |
+| `CornerRadius` | rounds a frameless window's corners: its content and material are cut to them on macOS, and Windows 11 gives it its own rounded corners. On Windows 10 and Linux, whose windows keep square corners, a `Transparent` one's native UI cuts its frames to the radius, as does a `Transparent` window's with a hidden title bar on Linux. On macOS a titled window's corners are drawn at the radius in place of the system's, through private AppKit methods: apps for the [Mac App Store](distribution.md#the-mac-app-store) should not give titled windows one |
 | `BackgroundColor` | fills the window until the page paints, in CSS syntax such as `"#1e1e1e"`, or `"light-dark(#f5f5f7, #1e1e1e)"` to follow the appearance |
 | `Opacity` | between 0 and 1 |
 | `IgnoreMouseEvents` | creates the window letting the mouse through to what is behind it, as `SetIgnoreMouseEvents(true)` does later (see [click-through windows](#click-through-windows)) |
-| `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFullScreen`, `DisableShadow` | take abilities away. On Linux under Wayland, `DisableShadow` keeps a frameless window or a hidden title bar without the shadow and border GTK draws around them |
+| `DisableResize`, `DisableMove`, `DisableMinimize`, `DisableMaximize`, `DisableClose`, `DisableFullScreen`, `DisableShadow` | take abilities away. On Linux under Wayland, `DisableShadow` keeps a frameless window or a hidden title bar without the shadow and border GTK draws around them. On Windows, a frameless window with `DisableShadow` and `DisableResize`, and no `CornerRadius`, shows nothing of the system's: it takes any size, below the 136 by 39 pixels Windows keeps windows with a caption at, and a panel keeps square corners |
 | `AlwaysOnTop` | keeps the window above others; under Wayland only a frameless one out of the taskbar, see [click-through windows](#click-through-windows) |
 | `SkipTaskbar` | leaves the window out of the taskbar (Linux, Windows) |
 | `AutoHideMenuBar` | shows the menu bar only while the keyboard is in it, from Alt or F10 (Linux, Windows), see [the menu bar](menus.md#the-menu-bar) |
@@ -111,7 +112,8 @@ With a `StateKey`, a window remembers its position, size, and maximized and
 full screen state in `window-state.json` in the user data directory, which
 is written when the window closes and when the app quits. The next window
 created with the same key, at the next launch for example, gets them back,
-as long as it would show on a connected display. They override `X`, `Y`,
+as long as it would show on a connected display, no larger than that
+display's work area and with its title bar inside it. They override `X`, `Y`,
 `Width`, `Height`, `UseContentSize`, `Maximized` and `FullScreen`, which
 stay the defaults of the first launch. Give each kind of window its own key:
 `"main"`, `"preferences"`.
@@ -271,7 +273,8 @@ Other properties:
 
 - `SetTitle`, `SetResizable`, `SetMovable`, `SetMinimizable`,
   `SetMaximizable`, `SetClosable`, `SetMinimumSize`, `SetMaximumSize`,
-  `SetAlwaysOnTop`, `SetOpacity`, `SetHasShadow`, `SetBackgroundColor` and
+  `SetAspectRatio`, `SetAlwaysOnTop`, `SetOpacity`, `SetHasShadow`,
+  `SetBackgroundColor` and
   `SetVibrancy` change what the options set. On Windows, `SetVibrancy`
   changes the material of a window created with one, and shows none in
   other windows. On Linux, a window keeps the shadow it was created with
@@ -317,6 +320,11 @@ Other properties:
 - `FlashFrame(true)` asks for attention: the taskbar button flashes
   (Windows), the window is marked urgent (Linux) or the Dock icon bounces
   (macOS).
+- `SetAspectRatio(16.0 / 9.0)` keeps the content at a width/height ratio
+  while the user resizes the window, as a video player keeps its picture's
+  shape; `SetAspectRatio(0)` frees it again. `SetBounds`, maximizing and
+  full screen are not constrained. On Linux the window manager honors the
+  ratio on X11; a Wayland compositor may not.
 - `SetThumbBar` puts a thumbnail toolbar under the window's live preview
   in the taskbar (Windows): a row of up to 7 small buttons, each with a
   PNG icon, a tooltip and a state:
@@ -383,7 +391,7 @@ flyout too: see [a dialog over a flyout](#a-dialog-over-a-flyout).
 
 ## Flyouts
 
-A flyout is a window without a frame, a background or a taskbar button,
+A flyout is a window without a frame or a taskbar button,
 owned by its parent and placed next to a rectangle of it, its anchor: the
 list of a combo box, a hover card, a popover with a form. Unlike an
 [overlay](ui/overlays.md) of native UI or a popover of the page, it may
@@ -402,6 +410,10 @@ fl := mygo.NewFlyout(mygo.FlyoutOptions{
 	Content:   ui.View(app.suggestions),
 })
 ```
+
+`BackgroundColor` fills the flyout behind its page or native UI, in the
+syntax of `WindowOptions.BackgroundColor`, and makes it opaque instead of
+transparent.
 
 The anchor is in DIPs relative to the parent's content area, which is
 what `ui.Element.Bounds` gives for the element that opens the flyout; a
@@ -451,7 +463,9 @@ on the side `Placement` names, or the opposite one; the rest of the
 placement, and `Gap`, do not apply. As AppKit's popovers do, it has the
 keyboard while it shows, and with `Focusable` it closes as the user clicks
 elsewhere. Its content draws no background over the material: in native
-UI, `c.Vibrancy()` reports it, so a view draws its own panel elsewhere:
+UI, `c.Vibrancy()` reports it, so a view draws its own panel elsewhere.
+`BackgroundColor` replaces the material with that color, arrow included
+(macOS 14), and `c.Vibrancy()` then reports none:
 
 ```go
 func (app *App) about(c *ui.Context) {
@@ -701,9 +715,9 @@ How each platform shows them:
 
 | | macOS | Linux | Windows |
 |---|---|---|---|
-| window | an `NSPanel` with the nonactivating style, never the main window | a utility window (`_NET_WM_WINDOW_TYPE_UTILITY`), kept above, out of the taskbar and the pager; a surface of the overlay layer under Wayland (gtk-layer-shell) | a topmost tool window (`WS_EX_TOOLWINDOW`), owned by a hidden window, so it never has a taskbar button, with Windows 11's rounded corners |
+| window | an `NSPanel` with the nonactivating style, never the main window | a utility window (`_NET_WM_WINDOW_TYPE_UTILITY`), kept above, out of the taskbar and the pager; a surface of the overlay layer under Wayland (gtk-layer-shell) | a topmost tool window (`WS_EX_TOOLWINDOW`), owned by a hidden window, so it never has a taskbar button, with Windows 11's rounded corners, but frameless with `DisableShadow` and `DisableResize` |
 | workspaces | every Space, as a full-screen auxiliary (`CanJoinAllSpaces`, `FullScreenAuxiliary`), out of Mission Control and the window cycle | every workspace (sticky) | the virtual desktop it shows on |
-| keyboard | the key window, the app staying inactive | the active window; on a layer surface, exclusively while it shows | the foreground window, which the key press of a global shortcut lets it take |
+| keyboard | the key window, the app staying inactive | the active window; on a layer surface, exclusively while it shows, or on demand when `ShowInactive` shows it, which on KWin it asks for only at the first press on it | the foreground window, which the key press of a global shortcut lets it take |
 
 Under Wayland, where apps neither place nor raise their windows, a panel
 is a surface of the layer shell where the compositor speaks the protocol
@@ -927,6 +941,17 @@ size, as it is.
 
 WebKitGTK and WebView2 have pinches, and WebView2 swipes, on by default:
 MyGo turns them off unless the page asks for them.
+
+### Form autofill
+
+WebView2 saves what is typed into a page's fields and offers those values
+when a field is focused. MyGo turns that off
+(`ICoreWebView2Settings4`'s `IsGeneralAutofillEnabled`), as WKWebView and
+WebKitGTK keep no form history. The setting belongs to the profile, so
+every page of a session has it off, a window's and a
+[web view's](ui/web-view.md) alike. A WebView2 Runtime without Settings4
+(before 1.0.902.49) keeps its own behavior, which is on. Saving passwords
+stays off, which is already WebView2's default.
 
 ### The user's zoom
 
@@ -1258,6 +1283,37 @@ win.Page().OnDownloadDone(func(d *mygo.Download) {
 	}
 })
 ```
+
+`mygo.ControlDownload` returns the controls of the download an event
+announces, as WebView2's `DownloadStarting` and Electron's `will-download`
+hand theirs out: `OnProgress` reports the bytes received of the total the
+server announced (0 when unknown), and `Pause`, `Resume` and `Cancel`
+control it. Call it from the `OnWillDownload` listener, which can keep the
+controls for later:
+
+```go
+win.Page().OnWillDownload(func(e *mygo.DownloadEvent) {
+	c := mygo.ControlDownload(e)
+	c.OnProgress(func(received, total int64) {
+		updateBar(received, total)
+	})
+	pauseButton.OnClick(func() { c.Pause() })
+	cancelButton.OnClick(c.Cancel)
+})
+```
+
+The controls are a function rather than methods of `DownloadEvent` so that
+apps that never control a download link none of their code.
+Downloads of the app's own schemes, which MyGo serves itself, pause and
+resume everywhere; of the engine's downloads, only Windows can pause and
+resume them: macOS's WKWebView and Linux's WebKitGTK can only cancel, and
+`Pause` returns `ErrUnsupported` there. The controls act once the download
+runs: `Pause`, `Resume` and `Cancel` reach nothing in the listener (prevent
+the event to cancel the download there), nor after it ended, while
+`OnProgress` can be called there. `OnDownloadDone` still reports how it
+ended: a canceled download with an error that wraps
+`mygo.ErrDownloadCanceled`, so an app can tell it from a failure. A
+failed download ends with `Err` set.
 
 ### Permissions
 

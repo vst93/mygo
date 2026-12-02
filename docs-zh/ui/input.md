@@ -190,7 +190,8 @@ if !hovered {
 当焦点通过键盘或应用（`Focus`、`AutoFocus`、[句柄](#持久的焦点)的 `Focus`，
 或用 [`FocusBind`](#绑定到数据的焦点) 绑定的字段）移到某个元素时，它周围的
 滚动容器会以刚好显示它的最小幅度滚动，如 Web 的 `element.focus()` 那样，这样
-你自己的键盘导航会让焦点保持在视野中。它只在焦点移动时滚动一次：每帧都调用
+你自己的键盘导航会让焦点保持在视野中。它们也会为它伸出边缘之外的焦点环留出
+空间：Tab 带到容器边缘的元素会停在离边缘这么远的地方，焦点环完整。它只在焦点移动时滚动一次：每帧都调用
 `Focus` 不会干扰用户的滚动。点击会让元素在原地获得焦点，按住指针按钮时调用
 `Focus` 也一样，例如一行通过按下它的手柄来获得焦点。要以其他方式让它对齐，
 就在它获得焦点的那一帧调用 `ScrollIntoView` 并带上它的选项。要让滚动留在
@@ -387,11 +388,18 @@ Context 处理有焦点的控件和活动浮层剩下的键。对于元素焦点
 可在对话框显示期间执行动作；在对话框背后构建时，则暂停响应。
 
 ```go
-func shortcutHint(c *ui.Context, key ui.Key, label string, run func()) {
+func shortcutHint(c *ui.Context, key ui.Key, run func()) {
 	c.OnWindowShortcut(ui.Cmd, key, run)
-	ui.Text(c, label) // "⌘K"
+	ui.Text(c, ui.ShortcutText(ui.Cmd, key)) // "⌘K", or "Ctrl+K"
 }
 ```
+
+`ui.ShortcutText(mods, key)` 按菜单绘制快捷键的方式写出一个键及其修饰键：在 Mac 上是
+`⌘K` 和 `⇧⌘Z`，按 macOS 菜单的顺序排列；在其他平台上是 `Ctrl+K` 和
+`Ctrl+Shift+Z`；Mac 上的浏览器写出实际按下的键。键为零值（`ui.KeyUnknown`）时它返回空字符串，
+所以一行可以直接显示它的快捷键，例如[命令面板](command-palette.md)的行，而不必先判断
+有没有快捷键。它只负责写出文字：用 `c.Shortcut` 或 `OnShortcut` 绑定按键，用
+`KeyShortcuts` 告诉辅助技术。
 
 ## 按住的键
 
@@ -442,6 +450,8 @@ if zone.FileDragOver() {
 	zone.Border(2, t.Accent)
 }
 ```
+
+`Tester` 用 `DropFiles` 放下文件，用 `DragFiles` 让文件停在某一点上方，并报告那里是否有元素接受它们，直到 `DragFilesOut` 把它们拖出窗口。
 
 在窗口内或窗口之间拖动的值，以及与其他应用交换的序列化数据，属于
 [拖放](drag-and-drop.md)。

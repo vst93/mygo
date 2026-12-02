@@ -59,7 +59,6 @@ func (ed *editor) applyEnds(edits []Edit, ends func(lineEnds) []string, kind edi
 			return false
 		}
 		ed.setSels(mergeSels(sels), revealFit)
-		ed.blinkStart = ed.frameNow
 		return true
 	}
 	if ed.snippet != nil {
@@ -79,7 +78,7 @@ func (ed *editor) applyEnds(edits []Edit, ends func(lineEnds) []string, kind edi
 	}
 	b.setSelectionsAfter(ed, slices.Clone(ed.sels))
 	ed.reveal = max(ed.reveal, revealFit)
-	ed.blinkStart = ed.frameNow
+	ed.blinkAgain = true
 	ed.needsBuild = true
 	return true
 }
@@ -606,13 +605,15 @@ func (ed *editor) newline() bool {
 		}
 		// Return in a line comment goes on with it, as Zed's
 		// extend_comment_on_newline.
-		if l := ed.language(); l != nil && l.LineComment != "" && strings.HasPrefix(strings.TrimLeft(before, " \t"), l.LineComment) {
+		l := ed.language()
+		lineComment := l != nil && l.LineComment != "" && strings.HasPrefix(strings.TrimLeft(before, " \t"), l.LineComment)
+		if lineComment {
 			next = indent + l.LineComment + " "
 		}
 		t := "\n" + next
 		caret := len(t)
-		// Between brackets, the closer goes on a line of its own.
-		if ed.closesBefore(before, after) {
+		// Between brackets in code, the closer goes on a line of its own.
+		if !lineComment && ed.closesBefore(before, after) {
 			t += "\n" + indent
 		}
 		texts[i], carets[i] = t, caret

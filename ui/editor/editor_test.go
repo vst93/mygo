@@ -194,6 +194,22 @@ func TestCodeEditorNewline(t *testing.T) {
 	ct.want("def f():\n    |")
 }
 
+func TestCodeEditorNewlineKeepsClosersInLineComments(t *testing.T) {
+	for _, tc := range []struct {
+		name, lang, input, want string
+	}{
+		{"go parentheses", "go", "// call(|)", "// call(\n// |)"},
+		{"indented go braces", "go", "\t// values{|}", "\t// values{\n\t// |}"},
+		{"python parentheses", "python", "# call(|)", "# call(\n# |)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ct := newEditorTest(t, tc.lang, tc.input)
+			ct.key(0, ui.KeyEnter)
+			ct.want(tc.want)
+		})
+	}
+}
+
 // TestCodeEditorOutdent checks that typing what closes a block outdents
 // its line, as Zed's auto-indent on input does.
 func TestCodeEditorOutdent(t *testing.T) {
@@ -497,6 +513,30 @@ func TestCodeEditorMultiCursor(t *testing.T) {
 	ct.want("[a] b [a] c [a]")
 }
 
+// A columnar selection (Alt+Shift drag) goes on as the wheel scrolls the
+// view under the held pointer, to the lines that come under it.
+func TestCodeEditorColumnSelectWheel(t *testing.T) {
+	ct := newEditorTest(t, "", strings.Repeat("abcdefghij\n", 200))
+	ed := &ct.st.ed
+	lh := ed.view.lineHeight
+	x0, x1 := ed.textX+ed.view.charWidth*2, ed.textX+ed.view.charWidth*5
+	ed.input(ui.InputEvent{Kind: ui.InputPointerDown, X: x0, Y: lh / 2, Mods: ui.Alt | ui.Shift, Clicks: 1})
+	ed.input(ui.InputEvent{Kind: ui.InputPointerMove, X: x1, Y: lh*3 + lh/2})
+	if n := len(ed.sels); n != 4 {
+		t.Fatalf("dragged over 4 lines, selected %d", n)
+	}
+	ed.input(ui.InputEvent{Kind: ui.InputScroll, DY: lh * 2})
+	ed.input(ui.InputEvent{Kind: ui.InputPointerUp, X: x1, Y: lh*3 + lh/2})
+	if n := len(ed.sels); n != 6 {
+		t.Fatalf("after scrolling 2 lines, %d selected, want 6", n)
+	}
+	for _, s := range ed.sels {
+		if s.end()-s.start() != 3 {
+			t.Fatalf("selection %+v isn't the 3 columns dragged over", s)
+		}
+	}
+}
+
 func TestCodeEditorLines(t *testing.T) {
 	ct := newEditorTest(t, "go", "one\ntw|o\nthree")
 	ct.key(ui.Alt, ui.KeyUp)
@@ -702,6 +742,38 @@ func TestCodeEditorComposition(t *testing.T) {
 	ct.want("a日本|b\nc日本|d")
 	ct.key(ui.Cmd, ui.KeyZ)
 	ct.want("a|b\nc|d")
+}
+
+// A composition the input method cancels leaves no step behind: the
+// first Cmd+Z takes back the edit before it.
+func TestCodeEditorCompositionCancelLeavesNoUndoStep(t *testing.T) {
+	ct := newEditorTest(t, "", "|")
+	ct.typ("a")
+	ct.tt.Compose("に", 1)
+	ct.tt.Compose("", 0)
+	ct.want("a|")
+	ct.key(ui.Cmd, ui.KeyZ)
+	ct.want("|")
+
+	// Over a selection, the composition took the text away, which Undo
+	// puts back.
+	ct = newEditorTest(t, "", "a[bc]|\nd|")
+	ct.tt.Compose("に", 1)
+	ct.tt.Compose("", 0)
+	ct.want("a|\nd|")
+	ct.key(ui.Cmd, ui.KeyZ)
+	ct.want("a[bc]\nd|")
+
+	// A committed composition's step lets go of the text it found.
+	ct = newEditorTest(t, "", "a|")
+	ct.tt.Compose("に", 1)
+	ct.tt.Type("日")
+	ct.want("a日|")
+	if u := ct.st.Buffer.undo; len(u) != 1 || !u[0].before.Same(rope.Text{}) || !u[0].beforeEnds.Same(rope.Text{}) {
+		t.Fatalf("a committed composition keeps the text it found: %d steps", len(u))
+	}
+	ct.key(ui.Cmd, ui.KeyZ)
+	ct.want("a|")
 }
 
 // Enter while an input method composes is its own, as choosing a
@@ -971,6 +1043,51 @@ func TestCodeEditorSharedBuffer(t *testing.T) {
 	}
 	if s := b.Selection(); s.Start() != 8 || s.End() != 13 {
 		t.Fatalf("other editor's selection %+v", s)
+	}
+}
+
+func TestCodeEditorGutterDigits(t *testing.T) {
+	st := &State{Buffer: NewBuffer("")}
+	tt := ui.NewTester(func(c *ui.Context) {
+		View(c, st).Fill()
+	}, 600, 400)
+	textOrigin := func(lines int) float32 {
+		st.Buffer.Set(strings.Repeat("x\n", lines-1) + "x")
+		tt.Frame()
+		return st.ed.textX
+	}
+
+	before := textOrigin(999)
+	if after := textOrigin(1_000); after <= before {
+		t.Errorf("with the default gutter, text origin at 1,000 lines = %v, want greater than %v", after, before)
+	}
+
+	st.GutterDigits = 5
+	before = textOrigin(999)
+	for _, lines := range []int{1_000, 99_999} {
+		if after := textOrigin(lines); after != before {
+			t.Errorf("with five gutter digits, text origin at %d lines = %v, want %v", lines, after, before)
+		}
+	}
+	if after := textOrigin(100_000); after <= before {
+		t.Errorf("with five gutter digits, text origin at 100,000 lines = %v, want greater than %v", after, before)
+	}
+
+	// One and two digits make the gutter narrower than the default's three,
+	// one digit's narrower still, and it grows as the lines need more.
+	origin := func(digits, lines int) float32 {
+		st.GutterDigits = digits
+		return textOrigin(lines)
+	}
+	three, two, one := origin(0, 9), origin(2, 9), origin(1, 9)
+	if !(one < two && two < three) {
+		t.Errorf("text origin with 1, 2 and the default 3 digits at 9 lines = %v, %v, %v, want increasing", one, two, three)
+	}
+	if got := origin(3, 9); got != three {
+		t.Errorf("text origin with three gutter digits = %v, want the default's %v", got, three)
+	}
+	if got := origin(1, 10); got != two {
+		t.Errorf("with one gutter digit, text origin at 10 lines = %v, want two digits' %v", got, two)
 	}
 }
 

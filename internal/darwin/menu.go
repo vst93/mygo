@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ebitengine/purego/objc"
 
@@ -322,8 +324,9 @@ func (b *Backend) buildMenu(m *platform.Menu, title string, owner int) id {
 		item := b.buildItem(it, owner, metrics)
 		send(menu, "addItem:", uintptr(item))
 		if it.Role == "zoomIn" {
-			// Also accept Cmd+= (no shift) like other macOS apps.
-			alt := b.buildItem(&platform.MenuItem{ID: it.ID, Label: it.Label, Role: it.Role, Accelerator: "CmdOrCtrl+=", Enabled: it.Enabled}, owner, menuMetrics{})
+			// Also accept Cmd+= (no shift) like other macOS apps, while the
+			// item keeps the shortcut of its role (zoomInTwinAccelerator).
+			alt := b.buildItem(&platform.MenuItem{ID: it.ID, Label: it.Label, Role: it.Role, Accelerator: zoomInTwinAccelerator(it.Accelerator), Enabled: it.Enabled}, owner, menuMetrics{})
 			send(alt, "setHidden:", 1)
 			if respondsTo(alt, "setAllowsKeyEquivalentWhenHidden:") {
 				send(alt, "setAllowsKeyEquivalentWhenHidden:", 1)
@@ -332,6 +335,17 @@ func (b *Backend) buildMenu(m *platform.Menu, title string, owner int) id {
 		}
 	}
 	return menu
+}
+
+// zoomInTwinAccelerator returns the shortcut of the hidden twin of a "Zoom
+// In" item of shortcut acc: Cmd+= while the item has Cmd+Plus, its role's
+// shortcut, and none once the app gives it another or none, which leaves
+// Cmd+= to the command the app gives it (#2620).
+func zoomInTwinAccelerator(acc string) string {
+	if key, mods := keyEquivalent(acc); key == "+" && mods == 1<<20 {
+		return "CmdOrCtrl+="
+	}
+	return ""
 }
 
 func (b *Backend) buildItem(it *platform.MenuItem, owner int, metrics menuMetrics) id {
@@ -1356,9 +1370,13 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
 	withPool(func() {
 		key, mods := keyEquivalent(it.Accelerator)
 		for _, n := range itemsByID[it.ID] {
-			// The hidden Cmd+= twin of "Zoom In" only follows the enabled state.
+			// The hidden Cmd+= twin of "Zoom In" follows the enabled state,
+			// and has Cmd+= only while the item has its role's shortcut.
 			if it.Role == "zoomIn" && sendBool(n.item, "isHidden") && respondsTo(n.item, "allowsKeyEquivalentWhenHidden") &&
 				sendBool(n.item, "allowsKeyEquivalentWhenHidden") {
+				twinKey, twinMods := keyEquivalent(zoomInTwinAccelerator(it.Accelerator))
+				send(n.item, "setKeyEquivalent:", uintptr(nsString(twinKey)))
+				send(n.item, "setKeyEquivalentModifierMask:", uintptr(twinMods))
 				send(n.item, "setEnabled:", boolArg(it.Enabled))
 				continue
 			}
@@ -1466,13 +1484,14 @@ func keyEquivalent(acc string) (string, uint) {
 	if a.Has(accelerator.Shift) {
 		mods |= 1 << 17
 	}
-	if len(a.Key) == 1 {
+	// A character key is one code point, of one byte or more ("é").
+	if utf8.RuneCountInString(a.Key) == 1 {
 		// AppKit matches a lower case letter with Shift in the mask to the
 		// press without Shift too: Command-W would choose an item of
 		// Shift-Command-W. The upper case letter, as Shift types it, matches
 		// the shifted press alone.
-		if k := a.Key[0]; a.Has(accelerator.Shift) && k >= 'a' && k <= 'z' {
-			return string(k - 'a' + 'A'), mods
+		if r, _ := utf8.DecodeRuneInString(a.Key); a.Has(accelerator.Shift) && unicode.IsLower(r) {
+			return string(unicode.ToUpper(r)), mods
 		}
 		return a.Key, mods
 	}
@@ -1502,6 +1521,9 @@ type tray struct {
 	item   id
 	button id
 	owner  int
+	// autosave is the item's autosave name (SetID), under which macOS
+	// keeps its place in the menu bar.
+	autosave string
 	// dark is the menu bar's appearance, as last told.
 	dark bool
 	// mono draws the title in the monospaced font (SetTitleMonospaced).
@@ -1598,8 +1620,9 @@ func (t *tray) Dark() bool {
 
 // SetID gives the status item an autosave name: macOS keeps under it where
 // the user dragged the item with ⌘, and puts it there as it is made again.
-func (t *tray) SetID(id string) {
-	withPool(func() { send(t.item, "setAutosaveName:", uintptr(nsString(id))) })
+func (t *tray) SetID(name string) {
+	t.autosave = name
+	withPool(func() { send(t.item, "setAutosaveName:", uintptr(nsString(name))) })
 }
 
 func (t *tray) SetImage(png []byte, template bool) error {
@@ -1761,9 +1784,30 @@ func (t *tray) Destroy() {
 		return
 	}
 	delete(t.b.trays, t.button)
-	send(t.button, "removeObserver:forKeyPath:", uintptr(trayTarget), uintptr(nsString("effectiveAppearance")))
-	dropOwner(t.owner)
-	send(send(class("NSStatusBar"), "systemStatusBar"), "removeStatusItem:", uintptr(t.item))
-	release(t.item)
+	// Removing a status item deletes the place the user dragged it to with
+	// ⌘ ("NSStatusItem Preferred Position <name>" in the app's defaults),
+	// and freeing it deletes it again: an app that removes its icon as it
+	// quits would find it back at the left. Keep the place and put it back
+	// once the item is gone.
+	var key, pos id
+	withPool(func() {
+		if t.autosave != "" {
+			key = retain(nsString("NSStatusItem Preferred Position " + t.autosave))
+			pos = retain(send(send(class("NSUserDefaults"), "standardUserDefaults"), "objectForKey:", uintptr(key)))
+		}
+		send(t.button, "removeObserver:forKeyPath:", uintptr(trayTarget), uintptr(nsString("effectiveAppearance")))
+		dropOwner(t.owner)
+		send(send(class("NSStatusBar"), "systemStatusBar"), "removeStatusItem:", uintptr(t.item))
+		release(t.item)
+	})
 	t.item = 0
+	if pos != 0 {
+		withPool(func() {
+			send(send(class("NSUserDefaults"), "standardUserDefaults"), "setObject:forKey:", uintptr(pos), uintptr(key))
+		})
+		release(pos)
+	}
+	if key != 0 {
+		release(key)
+	}
 }

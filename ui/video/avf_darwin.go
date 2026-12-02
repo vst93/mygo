@@ -5,6 +5,7 @@ package video
 import (
 	"errors"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +48,7 @@ var (
 	msgBool                func(obj objc.ID, s objc.SEL) bool
 
 	caCurrentMediaTime          func() float64
+	cmMediaSubType              func(desc uintptr) uint32
 	cvBufferRelease             func(buf uintptr)
 	cvBufferRetain              func(buf uintptr) uintptr
 	cvBufferGetAttachment       func(buf, key, mode uintptr) uintptr
@@ -68,6 +70,12 @@ var (
 	cvPixelFormatKey, cvMetalCompatibilityKey           uintptr
 	avMediaTypeVideo, avMediaTypeAudio                  uintptr
 	avPitchSpectral                                     uintptr
+	avPlayedToEnd                                       uintptr
+
+	// endObserver is told that an item played to its end, for every
+	// engine: items holds the signals of each observed item.
+	endObserver objc.ID
+	items       sync.Map // objc.ID → *avItemSignals
 
 	// loaderClass is the class of the delegates answering for bytes in
 	// memory; loaders their sources, by the number in their URL.
@@ -177,6 +185,7 @@ func loadAVFoundation() error {
 		cv := open("/System/Library/Frameworks/CoreVideo.framework/CoreVideo")
 		cf := open("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 		qc := open("/System/Library/Frameworks/QuartzCore.framework/QuartzCore")
+		cm := open("/System/Library/Frameworks/CoreMedia.framework/CoreMedia")
 		sys := open("/usr/lib/libSystem.B.dylib")
 		sym := func(lib uintptr, name string) uintptr {
 			p, err := purego.Dlsym(lib, name)
@@ -204,6 +213,7 @@ func loadAVFoundation() error {
 		purego.RegisterFunc(&msgInt, msgSend)
 		purego.RegisterFunc(&msgBool, msgSend)
 		purego.RegisterLibFunc(&caCurrentMediaTime, qc, "CACurrentMediaTime")
+		purego.RegisterLibFunc(&cmMediaSubType, cm, "CMFormatDescriptionGetMediaSubType")
 		purego.RegisterLibFunc(&cvBufferRelease, cv, "CVBufferRelease")
 		purego.RegisterLibFunc(&cvBufferRetain, cv, "CVBufferRetain")
 		purego.RegisterLibFunc(&cvBufferGetAttachment, cv, "CVBufferGetAttachment")
@@ -227,9 +237,16 @@ func loadAVFoundation() error {
 		avMediaTypeVideo = constant(av, "AVMediaTypeVideo")
 		avMediaTypeAudio = constant(av, "AVMediaTypeAudio")
 		avPitchSpectral = constant(av, "AVAudioTimePitchAlgorithmSpectral")
+		avPlayedToEnd = constant(av, "AVPlayerItemDidPlayToEndTimeNotification")
 		if class("AVPlayer") == 0 || class("AVPlayerItemVideoOutput") == 0 {
 			panic("no AVPlayer")
 		}
+		cls, err := objc.RegisterClass("MyGoVideoEndObserver", objc.GetClass("NSObject"), nil, nil,
+			[]objc.MethodDef{{Cmd: sel("itemPlayedToEnd:"), Fn: itemPlayedToEnd}})
+		if err != nil {
+			panic(err)
+		}
+		endObserver = send(send(objc.ID(cls), "alloc"), "init")
 	})
 	return avfErr
 }
@@ -255,6 +272,13 @@ func toString(v any) string {
 	return "failed to load"
 }
 
+// Each replacement item gets its own signals. A notification or frame
+// already in flight for a retired item cannot end the replacement.
+type avItemSignals struct {
+	ends     atomic.Uint64
+	pictured atomic.Bool
+}
+
 // avEngine plays a video with an AVPlayer.
 type avEngine struct {
 	player, item, output objc.ID
@@ -274,6 +298,11 @@ type avEngine struct {
 	// interval is Interval's, which the watching goroutine reads once
 	// the item is ready to play: 0 until it has.
 	interval atomic.Int64
+	// ends counts the times AVFoundation said the item played to its end
+	// (itemPlayedToEnd), and endsSeen, under mu, those the watching
+	// goroutine took, or a seek passed over.
+	signals  *avItemSignals
+	endsSeen uint64
 
 	mu    sync.Mutex
 	wake  func()
@@ -282,7 +311,10 @@ type avEngine struct {
 	// playing is whether the app plays it, loop whether it plays again
 	// at its end, which the watching goroutine sees.
 	playing, loop, closed bool
-	rate                  float32
+	// noPicture is why the item plays the video's sound and gives no
+	// picture (videoTrack): the video fails.
+	noPicture error
+	rate      float32
 	// factor is how much faster the item's timeline runs than the asset's:
 	// 1 for the asset itself, 1/speed for a timeline squeezed to play above
 	// maxFullRate (see retime).
@@ -354,7 +386,8 @@ func newEngine(s source) (media.Engine, error) {
 		}
 		e.loader = lastLoader.Add(1)
 		loaders.Store(e.loader, s.data)
-		url := send(class("NSURL"), "URLWithString:", nsString("mygo-video://data/"+itoa(e.loader)+".mp4"))
+		_, ext := container(s.data)
+		url := send(class("NSURL"), "URLWithString:", nsString("mygo-video://data/"+itoa(e.loader)+ext))
 		asset = send(send(class("AVURLAsset"), "alloc"), "initWithURL:options:", url, objc.ID(0))
 		e.delegate = send(send(objc.ID(loaderClass), "alloc"), "init")
 		send(send(asset, "resourceLoader"), "setDelegate:queue:", e.delegate, loaderQueue)
@@ -370,9 +403,10 @@ func newEngine(s source) (media.Engine, error) {
 	e.output = newOutput()
 	send(e.item, "addOutput:", e.output)
 	e.player = send(send(class("AVPlayer"), "alloc"), "initWithPlayerItem:", e.item)
-	// The player pauses at the end, rather than stand at the end playing,
-	// for the goroutine to see; it loops by a seek.
+	// The player does nothing at the end, for the goroutine to see the
+	// item played to it and pause it; it loops by a seek.
 	send(e.player, "setActionAtItemEnd:", avActionAtEndNone)
+	e.observeItem()
 	msgSetBool(e.player, sel("setPreventsDisplaySleepDuringVideoPlayback:"), true)
 	go e.watch()
 	return e, nil
@@ -432,7 +466,13 @@ func (e *avEngine) watch() {
 		ready := msgInt(e.item, sel("status")) == avStatusReadyToPlay
 		if ready && e.interval.Load() == 0 {
 			// Out of mu: State, on the main thread, never waits for it.
-			e.interval.Store(int64(e.frameInterval()))
+			interval, noPicture := e.videoTrack()
+			e.interval.Store(int64(interval))
+			if noPicture != nil {
+				e.mu.Lock()
+				e.noPicture = noPicture
+				e.mu.Unlock()
+			}
 		}
 		if ready && loading && time.Since(wokeFirst) >= 250*time.Millisecond {
 			// The output has the first picture once it has one for now,
@@ -467,6 +507,26 @@ func (e *avEngine) poll() {
 	default:
 		return // loading
 	}
+	if e.state == media.Failed {
+		// It stays failed, its player paused: no picture comes.
+		return
+	}
+	if e.noPicture != nil && e.state == media.Loading {
+		// Its sound plays, and no picture comes.
+		e.state, e.err = media.Failed, e.noPicture
+		send(e.player, "pause")
+		return
+	}
+	if e.state == media.Loading && e.signals.ends.Load() != e.endsSeen && !e.outputHasPicture() && !e.signals.pictured.Load() {
+		// It played to its end, and the output never had a picture of
+		// it: AVFoundation plays H.264 in AVI tagged avc1 so on macOS 27,
+		// and MJPEG in AVI on macOS 26, their tracks decodable. The
+		// output is asked first: Frame, which may take its picture
+		// meanwhile, said so before taking it.
+		e.state, e.err = media.Failed, errors.New("video: the system played the video to its end without a picture")
+		send(e.player, "pause")
+		return
+	}
 	if e.pending != 0 {
 		if e.retime(e.pending) {
 			e.pending = 0
@@ -485,13 +545,17 @@ func (e *avEngine) poll() {
 	if e.rebase.Load() != 0 && e.realPosition() > 0 {
 		e.rebase.Store(0) // the new item seeks where playback was
 	}
-	if e.state == media.Loading && e.buf == 0 {
+	if e.state == media.Loading {
 		// Ready once its first picture shows (Frame).
 		return
 	}
-	cur, _ := msgCMTime(e.item, sel("currentTime")).duration()
-	dur, known := msgCMTime(e.item, sel("duration")).duration()
-	if known && cur >= dur-time.Millisecond && e.playing {
+	// The end is where AVFoundation says the item played to, not its
+	// duration: a file's time runs on past it, and a stream's stops short
+	// of it, at the end of its media, as its playlist may give more time
+	// than its segments hold. An end said as the player paused waits for
+	// it to play again.
+	if n := e.signals.ends.Load(); n != e.endsSeen && e.playing {
+		e.endsSeen = n
 		if e.loop {
 			e.seekExact(0)
 			msgSetFloat32(e.player, sel("setRate:"), e.rate)
@@ -513,6 +577,14 @@ func (e *avEngine) poll() {
 	}
 }
 
+// outputHasPicture is whether the output has a picture for now that Frame
+// did not take, as one of a short video it played to its end before a
+// frame took it.
+func (e *avEngine) outputHasPicture() bool {
+	at := msgItemTimeForHostTime(e.output, sel("itemTimeForHostTime:"), caCurrentMediaTime())
+	return msgHasNewBuffer(e.output, sel("hasNewPixelBufferForItemTime:"), at)
+}
+
 func (e *avEngine) SetWake(wake func()) {
 	e.mu.Lock()
 	e.wake = wake
@@ -524,19 +596,21 @@ func (e *avEngine) Frame(t time.Time) (media.Picture, bool, bool) {
 	// The item and its output are taken together: a retime replaces both on
 	// the watching goroutine, and the old output stays alive (see retired).
 	e.mu.Lock()
-	item, output := e.item, e.output
+	output, signals := e.output, e.signals
+	ready := e.buf != 0 || msgInt(e.item, sel("status")) == avStatusReadyToPlay
 	e.mu.Unlock()
 	// The picture due as the frame shows, and never one from before now:
 	// a Tester's clock stands still, and the player's runs on.
 	host := caCurrentMediaTime() + max(time.Until(t), 0).Seconds()
 	at := msgItemTimeForHostTime(output, sel("itemTimeForHostTime:"), host)
 	changed := false
-	if e.buf == 0 && msgInt(item, sel("status")) != avStatusReadyToPlay {
+	if !ready {
 		// The output may have a picture before the item knows its
 		// duration: ready is both.
 		return media.Picture{}, false, false
 	}
 	if msgHasNewBuffer(output, sel("hasNewPixelBufferForItemTime:"), at) {
+		signals.pictured.Store(true)
 		if buf := msgCopyBuffer(output, sel("copyPixelBufferForItemTime:itemTimeForDisplay:"), at, 0); buf != 0 {
 			// What drew the last one holds it still (the renderer's
 			// textures): the surface no longer shows it.
@@ -551,7 +625,7 @@ func (e *avEngine) Frame(t time.Time) (media.Picture, bool, bool) {
 			}
 			e.surface = &scene.Surface{Format: scene.SurfaceNV12, Matrix: m, Native: buf}
 			e.mu.Lock()
-			if e.state == media.Loading {
+			if e.state == media.Loading && e.signals == signals {
 				e.state = media.Ready
 			}
 			e.mu.Unlock()
@@ -604,21 +678,50 @@ func pixelBufferRGBA(s *scene.Surface, dst []byte, w, h int) []byte {
 	return planes.RGBA(dst, w, h)
 }
 
-// frameInterval is half the time a picture shows at the video's
-// nominal rate, or 1/60 s for none. It reads the asset's tracks, which
-// for an AVURLAsset loads them, over the network for a URL, until the
-// item is ready to play: only the watching goroutine calls it, once the
-// item is.
-func (e *avEngine) frameInterval() time.Duration {
-	tracks := send(send(e.item, "asset"), "tracksWithMediaType:", avMediaTypeVideo)
-	if tracks != 0 && msgInt(tracks, sel("count")) > 0 {
-		if fps := msgFloat32(send(tracks, "firstObject"), sel("nominalFrameRate")); fps > 1 {
-			// Asked for twice as often, so that a frame shows at the
-			// refresh after it came due, not up to one later.
-			return time.Duration(float64(time.Second) / float64(fps) / 2)
+// videoTrack reads the video track: the interval, half the time a
+// picture shows at its nominal rate, or 1/60 s for none, and why the item
+// gives no picture, when it plays the video's sound without one: the
+// system has no decoder for the video, or AVFoundation reads none of its
+// tracks as video, as HEVC in MPEG-TS, which its demuxer leaves out. A
+// stream's asset has no tracks at all, only its item, which this leaves
+// to it. It reads the asset's tracks, which for an AVURLAsset loads them,
+// over the network for a URL, until the item is ready to play: only the
+// watching goroutine calls it, once the item is.
+func (e *avEngine) videoTrack() (interval time.Duration, noPicture error) {
+	interval = time.Second / 60
+	asset := e.asset
+	tracks := send(asset, "tracksWithMediaType:", avMediaTypeVideo)
+	if tracks == 0 || msgInt(tracks, sel("count")) == 0 {
+		if all := send(asset, "tracks"); all != 0 && msgInt(all, sel("count")) > 0 {
+			return interval, errors.New("video: the system reads no video track in the video")
+		}
+		return interval, nil
+	}
+	track := send(tracks, "firstObject")
+	if fps := msgFloat32(track, sel("nominalFrameRate")); fps > 1 {
+		// Asked for twice as often, so that a frame shows at the
+		// refresh after it came due, not up to one later.
+		interval = time.Duration(float64(time.Second) / float64(fps) / 2)
+	}
+	if !msgBool(track, sel("isDecodable")) {
+		codec := "its codec"
+		if descs := send(track, "formatDescriptions"); descs != 0 && msgInt(descs, sel("count")) > 0 {
+			codec = fourCC(cmMediaSubType(uintptr(send(descs, "firstObject"))))
+		}
+		return interval, errors.New("video: the system has no decoder for the video (" + codec + ")")
+	}
+	return interval, nil
+}
+
+// fourCC is the text of a four-character code, as "vp09".
+func fourCC(v uint32) string {
+	b := []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
+	for i, c := range b {
+		if c < ' ' || c > '~' {
+			b[i] = '?'
 		}
 	}
-	return time.Second / 60
+	return strings.TrimRight(string(b), " ")
 }
 
 // Interval is 1/60 s until the watching goroutine read the video's rate,
@@ -639,11 +742,15 @@ func (e *avEngine) State() (media.State, error) {
 func (e *avEngine) Size() (int, int) { return e.w, e.h }
 
 func (e *avEngine) Duration() time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	d, _ := msgCMTime(e.item, sel("duration")).duration()
 	return time.Duration(float64(d) / e.factor)
 }
 
 func (e *avEngine) Position() time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if v := e.rebase.Load(); v != 0 {
 		return time.Duration(v)
 	}
@@ -706,6 +813,7 @@ func (e *avEngine) retime(factor float64) bool {
 	if e.seeking {
 		pos = e.seekTo
 	}
+	e.unobserveItem()
 	send(e.item, "removeOutput:", e.output)
 	e.retired = append(e.retired, e.output)
 	e.output = newOutput()
@@ -713,6 +821,8 @@ func (e *avEngine) retime(factor float64) bool {
 	send(e.player, "replaceCurrentItemWithPlayerItem:", item)
 	send(e.item, "release")
 	e.item, e.factor = item, factor
+	e.observeItem()
+	e.state = media.Loading
 	e.seeking = false
 	if pos > 0 {
 		e.rebase.Store(int64(pos))
@@ -730,6 +840,9 @@ func (e *avEngine) retime(factor float64) bool {
 func (e *avEngine) Play() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.state == media.Failed {
+		return // its player stays paused
+	}
 	e.playing = true
 	if e.state == media.Ended {
 		e.state = media.Ready
@@ -768,6 +881,7 @@ func (e *avEngine) Seek(d time.Duration) {
 // tens of milliseconds and stalls the thread that asked (dragging seeks on
 // every move). Half a second is under what a viewer notices.
 func (e *avEngine) seek(d time.Duration) {
+	e.endsSeen = e.signals.ends.Load()
 	tolerance := cmTimeOf(seekSlack(e.factor))
 	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:"), cmTimeOf(time.Duration(float64(d)*e.factor)), tolerance, tolerance)
 }
@@ -776,6 +890,7 @@ func (e *avEngine) seek(d time.Duration) {
 // its own: where playback continues after a retime or a loop must not drift
 // by the tolerance the progress bar allows.
 func (e *avEngine) seekExact(d time.Duration) {
+	e.endsSeen = e.signals.ends.Load()
 	zero := cmTime{Flags: cmTimeValid, Timescale: 1}
 	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:"), cmTimeOf(time.Duration(float64(d)*e.factor)), zero, zero)
 }
@@ -789,6 +904,9 @@ func (e *avEngine) SetLoop(loop bool) {
 func (e *avEngine) SetRate(r float64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.state == media.Failed {
+		return
+	}
 	factor, rate := timelineFor(r)
 	e.rate = float32(rate)
 	if factor == e.factor {
@@ -833,6 +951,7 @@ func (e *avEngine) Close() error {
 	close(e.quit)
 	<-e.done
 	pop := pooled()
+	e.unobserveItem()
 	send(e.player, "pause")
 	send(e.player, "replaceCurrentItemWithPlayerItem:", objc.ID(0))
 	send(e.item, "removeOutput:", e.output)
@@ -855,6 +974,29 @@ func (e *avEngine) Close() error {
 		runtime.AddCleanup(e.surface, func(b uintptr) { cvBufferRelease(b) }, buf)
 	}
 	return nil
+}
+
+func (e *avEngine) observeItem() {
+	e.signals = new(avItemSignals)
+	e.endsSeen = 0
+	items.Store(e.item, e.signals)
+	send(send(class("NSNotificationCenter"), "defaultCenter"), "addObserver:selector:name:object:",
+		endObserver, sel("itemPlayedToEnd:"), objc.ID(avPlayedToEnd), e.item)
+}
+
+func (e *avEngine) unobserveItem() {
+	send(send(class("NSNotificationCenter"), "defaultCenter"), "removeObserver:name:object:",
+		endObserver, objc.ID(avPlayedToEnd), e.item)
+	items.Delete(e.item)
+}
+
+// itemPlayedToEnd takes AVPlayerItemDidPlayToEndTimeNotification, on the
+// thread that posted it, for the watching goroutine to see: it takes no
+// lock, as AVFoundation may post it while the engine holds mu.
+func itemPlayedToEnd(self objc.ID, _ objc.SEL, note objc.ID) {
+	if v, ok := items.Load(send(note, "object")); ok {
+		v.(*avItemSignals).ends.Add(1)
+	}
 }
 
 // loadDelegate registers the class of the delegates that answer an
@@ -898,7 +1040,8 @@ func answerLoading(self objc.ID, _ objc.SEL, loader, req objc.ID) bool {
 	}
 	data := v.([]byte)
 	if info := send(req, "contentInformationRequest"); info != 0 {
-		send(info, "setContentType:", nsString(contentType(data)))
+		uti, _ := container(data)
+		send(info, "setContentType:", nsString(uti))
 		send(info, "setContentLength:", int64(len(data)))
 		msgSetBool(info, sel("setByteRangeAccessSupported:"), true)
 	}
@@ -918,10 +1061,40 @@ func answerLoading(self objc.ID, _ objc.SEL, loader, req objc.ID) bool {
 	return true
 }
 
-// contentType is the UTI of a video's bytes, as their container says.
-func contentType(b []byte) string {
-	if len(b) >= 12 && string(b[4:8]) == "ftyp" && string(b[8:12]) == "qt  " {
-		return "com.apple.quicktime-movie"
+// container is the UTI of a video's bytes, as their container says, and
+// the extension of the URL they load from: AVFoundation reads them as
+// the container the UTI names, and MPEG-TS only from a URL with its
+// extension. Bytes of another container than they are said to be, it
+// cannot open.
+func container(b []byte) (uti, ext string) {
+	switch {
+	case len(b) >= 12 && string(b[4:8]) == "ftyp" && string(b[8:12]) == "qt  ":
+		return "com.apple.quicktime-movie", ".mov"
+	case len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "AVI ":
+		return "public.avi", ".avi"
+	case len(b) >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0xba:
+		// A pack header, of an MPEG program stream (MPEG-1 or 2).
+		return "public.mpeg", ".mpg"
+	case transportStream(b, 0, 188):
+		return "public.mpeg-2-transport-stream", ".ts"
+	case transportStream(b, 4, 192):
+		// Each packet after a 4-byte time, as Blu-ray and AVCHD's .m2ts.
+		return "public.avchd-mpeg-2-transport-stream", ".m2ts"
 	}
-	return "public.mpeg-4"
+	return "public.mpeg-4", ".mp4"
+}
+
+// transportStream is whether b starts with MPEG-TS packets of the size,
+// each with its sync byte at off: it reads the first three, or as many
+// as b holds, at least one.
+func transportStream(b []byte, off, size int) bool {
+	if len(b) < off+size {
+		return false
+	}
+	for i := off; i < len(b) && i < off+3*size; i += size {
+		if b[i] != 0x47 {
+			return false
+		}
+	}
+	return true
 }

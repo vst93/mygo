@@ -216,7 +216,9 @@ When the focus moves to an element by the keyboard or by the app (`Focus`,
 `AutoFocus`, a [handle](#persistent-focus)'s `Focus`, or a field bound with
 [`FocusBind`](#focus-bound-to-data)), the scroll containers around it scroll
 as little as shows it, as the web's `element.focus()` does, so keyboard
-navigation of your own keeps the focus in sight. It scrolls once, as the
+navigation of your own keeps the focus in sight. They leave room for its
+focus ring too, which reaches past its edge: one that Tab brings to a
+container's edge stands that far inside it, its ring whole. It scrolls once, as the
 focus moves: calling `Focus` in every frame leaves the user's scrolling
 alone. A click focuses an element where it is, and so does `Focus` while
 a pointer button is held, as for a line that takes the focus from a press
@@ -439,11 +441,19 @@ or nowhere. Built inside a dialog, it runs while the dialog shows; built
 behind one, it waits.
 
 ```go
-func shortcutHint(c *ui.Context, key ui.Key, label string, run func()) {
+func shortcutHint(c *ui.Context, key ui.Key, run func()) {
 	c.OnWindowShortcut(ui.Cmd, key, run)
-	ui.Text(c, label) // "⌘K"
+	ui.Text(c, ui.ShortcutText(ui.Cmd, key)) // "⌘K", or "Ctrl+K"
 }
 ```
+
+`ui.ShortcutText(mods, key)` writes a key with its modifiers as a menu draws
+it: `⌘K` and `⇧⌘Z` on a Mac, in the order of macOS's menus, and `Ctrl+K`
+and `Ctrl+Shift+Z` elsewhere, with a browser on a Mac writing the keys
+pressed. It is empty for the zero key (`ui.KeyUnknown`), so a row can show
+its shortcut, as the [command palette](command-palette.md)'s do, without
+asking whether there is one. It only writes the text: bind the key with `c.Shortcut` or
+`OnShortcut`, and tell assistive technology with `KeyShortcuts`.
 
 ## Keys held
 
@@ -501,6 +511,10 @@ if zone.FileDragOver() {
 	zone.Border(2, t.Accent)
 }
 ```
+
+A `Tester` drops files with `DropFiles`, and holds them over a point with
+`DragFiles`, which reports whether an element there takes them, until
+`DragFilesOut` drags them out of the window.
 
 Values dragged within or between windows, and serialized data exchanged
 with other applications, are [drag and drop](drag-and-drop.md).

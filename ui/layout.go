@@ -136,7 +136,7 @@ func place(e *node, x, y float32) {
 		return
 	}
 	cx, cy := e.x, e.y
-	if f := e.followX; f != nil {
+	if f := e.resolve(e.followX); f != nil {
 		cx -= float32(f.followShift())
 	}
 	if e.scrolls() {
@@ -152,7 +152,9 @@ func place(e *node, x, y float32) {
 		}
 		if e.snap != SnapNone || s.snap != nil {
 			// Where it rests, if it snaps (ScrollSnap).
-			placeSnapper(e)
+			if place := placeSnapper.Load(); place != nil {
+				(*place)(e)
+			}
 		}
 		if t := e.track; t != nil {
 			t.MaxX, t.MaxY = float32(mx), float32(my)
@@ -532,6 +534,16 @@ func naturalHeight(e *node, w, cbH float32) float32 {
 			return m.h
 		}
 	}
+	if e.row && e.nchild <= 4 && !e.wrap && !e.grid && !e.special && e.align != Baseline {
+		if h, ok := definiteRowHeight(e); ok {
+			h += e.padY()
+			if e.nmeasure < len(e.measures) {
+				e.measures[e.nmeasure] = measure{availW: w, h: h}
+				e.nmeasure++
+			}
+			return h
+		}
+	}
 	h := contentHeight(e, w-e.padX()) + e.padY()
 	if e.nmeasure < len(e.measures) {
 		e.measures[e.nmeasure] = measure{availW: w, h: h}
@@ -567,6 +579,40 @@ func contentHeight(e *node, cw float32) float32 {
 	}
 	_, h := boxLayout(e, cw, inf, false)
 	return h
+}
+
+// definiteRowHeight returns the natural height of a short row whose children
+// all have a definite height and at least one can flex. Their widths and the
+// flexible lengths cannot change those heights, so measuring the row would
+// build items and lines only to take the tallest child again. For a long row
+// the hold's one copy is cheaper than this scan, so naturalHeight uses this
+// only for a few children. A row that wraps or aligns baselines needs the full
+// layout, as does a child whose height is automatic or a percentage.
+func definiteRowHeight(e *node) (float32, bool) {
+	h := float32(0)
+	flexed := false
+	for c := e.first; c != nil; c = c.next {
+		if c.flags&flagAbsolute != 0 || c.hidden {
+			continue
+		}
+		if c.self == Baseline {
+			return 0, false
+		}
+		flexed = flexed || c.grow != 0 || c.shrink != 0
+		v, ok := c.height.resolve(-1)
+		if !ok {
+			return 0, false
+		}
+		top, bottom := c.margin[0], c.margin[2]
+		if isAuto(top) {
+			top = 0
+		}
+		if isAuto(bottom) {
+			bottom = 0
+		}
+		h = max(h, c.clampH(v, inf)+top+bottom)
+	}
+	return h, flexed
 }
 
 // boxLayout lays out the children of a box, with flexbox or as a grid.
@@ -1397,9 +1443,9 @@ func byBaselineItem(c *node, self Align, e *node, autoCross bool) bool {
 
 // boxBaseline returns how far below the top of an element laid out its
 // first baseline is, as CSS's: that of its first line of text, or that of
-// its first child (in a row, of the first child aligned by its baseline),
-// which a child without one takes from its bottom; false for an element
-// with neither text nor children.
+// its first child (in a row, of the first child aligned by its baseline
+// or marked baseline), which a child without one takes from its
+// bottom; false for an element with neither text nor children.
 func boxBaseline(e *node) (float32, bool) {
 	switch e.kind {
 	case kindText:
@@ -1432,7 +1478,7 @@ func boxBaseline(e *node) (float32, bool) {
 		if !e.row || e.grid {
 			break
 		}
-		if byBaseline(ch, align, e) {
+		if byBaseline(ch, align, e) || ch.baseline {
 			first = ch
 			break
 		}
@@ -1574,14 +1620,15 @@ func layoutAbsolute(e *node) {
 			continue
 		}
 		if c.attach != 0 {
-			if c.popover != nil && c.popover.inHidden() {
+			p := c.resolve(c.popover)
+			if p != nil && p.inHidden() {
 				// Nowhere to attach to: it hides with its target.
 				journalKeep(c.c.rt, &c.hidden)
 				c.hidden = true
 				continue
 			}
-			if c.popover != nil {
-				attachTo(c, e, pw, ph)
+			if p != nil {
+				attachTo(c, e, p, pw, ph)
 			} else {
 				attach(c, e, pw, ph)
 			}
@@ -1589,7 +1636,7 @@ func layoutAbsolute(e *node) {
 		}
 		pw, ph := pw, ph
 		var ox, oy float32
-		if s := c.placeOn; s != nil {
+		if s := c.resolve(c.placeOn); s != nil {
 			pw, ph = s.w, s.h
 			ox, oy = s.x-e.border[3], s.y-e.border[0]
 		}
@@ -1647,8 +1694,8 @@ func layoutAbsolute(e *node) {
 }
 
 // attachTo places c, a child of e whose padding box is pw×ph, attached to
-// a point of the box of the element it is a popover of (AttachTo).
-func attachTo(c, e *node, pw, ph float32) {
+// a point of the box of p, the element it is a popover of (AttachTo).
+func attachTo(c, e, p *node, pw, ph float32) {
 	var w float32
 	if v, ok := c.width.resolve(pw); ok {
 		w = c.clampW(v, pw)
@@ -1661,7 +1708,7 @@ func attachTo(c, e *node, pw, ph float32) {
 	} else {
 		h = heightAt(c, w, ph)
 	}
-	t := laidOutVisualBox(c.popover)
+	t := laidOutVisualBox(p)
 	// No taller than the room the window has: one that scrolls, as a
 	// select's long list of options, scrolls, and children that shrink,
 	// as a scroll container inside a panel of SelectBase's, fit.
@@ -1679,10 +1726,11 @@ func attachTo(c, e *node, pw, ph float32) {
 func reattach(ov *node) {
 	pw, ph := ov.w-ov.border[1]-ov.border[3], ov.h-ov.border[0]-ov.border[2]
 	for c := ov.first; c != nil; c = c.next {
-		if c.popover == nil || c.attach == 0 || c.flags&flagAbsolute == 0 || c.leaving != 0 || c.hidden {
+		p := c.resolve(c.popover)
+		if p == nil || c.attach == 0 || c.flags&flagAbsolute == 0 || c.leaving != 0 || c.hidden {
 			continue
 		}
-		c.x, c.y = attachedAt(c, ov, laidOutVisualBox(c.popover), pw, ph, c.w, c.h)
+		c.x, c.y = attachedAt(c, ov, laidOutVisualBox(p), pw, ph, c.w, c.h)
 		if r := ov.c.rt.trans[c.id]; r != nil && r.entering&movePos != 0 {
 			c.x += r.shown.x - r.target.x
 			c.y += r.shown.y - r.target.y
@@ -1810,7 +1858,7 @@ func flowOrigin(e *node) (x, y float32) {
 	}
 	x, y = laidOutOrigin(p)
 	if e.flags&flagAbsolute == 0 || e.leaving == 1 {
-		if f := p.followX; f != nil {
+		if f := p.resolve(p.followX); f != nil {
 			x -= float32(f.followShift())
 		}
 		if p.scrolls() {
