@@ -1048,10 +1048,17 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 	}
 	if e.pressed == 0 && e.orphanPress && rebuildCompat {
 		// The element pressed was rebuilt away: the release adopts what
-		// takes the press at the pointer now.
+		// takes the press at the pointer now. Its own pressed state was
+		// never set (it is a fresh element), so setState alone would tell
+		// no handler the press ended: what a press began hears it end.
 		e.orphanPress = false
 		if next := e.pressTarget(e.hit(p)); next != 0 {
 			e.pressed = next
+			e.handle(func() {
+				if x := e.ext[next]; x != nil && x.onPress != nil {
+					x.onPress(false)
+				}
+			})
 		}
 	}
 	id := e.pressed
