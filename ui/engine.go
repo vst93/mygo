@@ -215,7 +215,13 @@ type engine struct {
 	// immediate-mode view rebuilds its elements every frame): the next
 	// move or release adopts the element at the pointer.
 	orphanPress bool
-	hoveredGen  uint32
+	// focusOrphan is the key of the element that held the focus when the
+	// view rebuilt it away (an immediate-mode view rebuilds every frame):
+	// the element given that key takes the focus again.
+	focusOrphan         bool
+	focusOrphanKey      any
+	focusOrphanKeyboard bool
+	hoveredGen          uint32
 	// primarySource and primaryText are the selection last offered as
 	// the system's PRIMARY (publishPrimary); primaryKey is what the
 	// focused editor's selection was checked at, which primaryStale says

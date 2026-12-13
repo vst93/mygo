@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"fmt"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
+	"reflect"
 )
 
 // nodeID is the index of a node in its engine's store; 0 is none.
@@ -482,6 +484,19 @@ func (e *engine) nodeKey(id nodeID) any {
 	return e.keys[id]
 }
 
+// keysEqual reports whether two keys name the same element: Go's == where
+// the types compare, else their printed form, as keys are told apart.
+func (e *engine) keysEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return fmt.Sprint(a) == fmt.Sprint(b)
+	}
+	return a == b
+}
+
 // setNodeKey sets id's key, clearing it when k is nil.
 func (e *engine) setNodeKey(id nodeID, k any) {
 	if k == nil {
@@ -494,6 +509,12 @@ func (e *engine) setNodeKey(id nodeID, k any) {
 		e.keys = make(map[nodeID]any)
 	}
 	e.keys[id] = k
+	if rebuildCompat && e.focusOrphan && e.keysEqual(e.focusOrphanKey, k) {
+		// The element the view remade, given the key the focused one had:
+		// it takes the focus back.
+		e.focusAfter = &heldFocus{Element{c: e.ctx, id: id, gen: e.n(id).gen}, e.n(id).gen, nil}
+		e.focusOrphan, e.focusOrphanKey = false, nil
+	}
 }
 
 // insert links id into parent before before (0 for at the end).
@@ -645,6 +666,13 @@ func (e *engine) retire(id nodeID) {
 		}
 	}
 	if e.focused == id {
+		if rebuildCompat {
+			// The element is remade by a view rebuilt: the one given its
+			// key takes the focus back.
+			if k := e.nodeKey(id); k != nil {
+				e.focusOrphan, e.focusOrphanKey, e.focusOrphanKeyboard = true, k, e.focusVisible
+			}
+		}
 		// What follows the focus hears it went nowhere in the next frame
 		// (focusGone), not as what holds it is being taken apart.
 		e.focused, e.focusLost = 0, true
