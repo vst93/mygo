@@ -16,6 +16,7 @@ const wheelDuration = 150 * time.Millisecond
 type wheelGlide struct {
 	id           nodeID
 	gen          uint32
+	key          any
 	start        time.Time
 	dx, dy       float32
 	toX, toY     float32
@@ -84,7 +85,7 @@ func (e *engine) wheelScroll(id nodeID, dx, dy float32) {
 // is scrolled.
 func (e *engine) newWheelGlide(id nodeID, now time.Time, dx, dy float32) wheelGlide {
 	x, y := e.wheelAt(id)
-	return wheelGlide{id: id, gen: e.n(id).gen, start: now, dx: dx, dy: dy,
+	return wheelGlide{id: id, gen: e.n(id).gen, key: e.nodeKey(id), start: now, dx: dx, dy: dy,
 		toX: x + dx, toY: y + dy, lastX: x, lastY: y}
 }
 
@@ -114,8 +115,11 @@ func (e *engine) glideWheels(now time.Time) {
 		if !e.alive(g.id, g.gen) {
 			// The container was rebuilt away, as an immediate-mode view
 			// rebuilds every frame: adopt the one at the pointer now, so
-			// the notches go on where they would.
-			id := e.scrollContainerAt(e.pointer)
+			// the notches go on where they would. Its key first: a
+			// rebuilt layer's content may not be laid out yet at the
+			// frame's start, so the hit under the pointer can be the
+			// window's own tree.
+			id := e.wheelContainerKeyed(e.pointer, g.key)
 			if id == 0 {
 				continue
 			}
@@ -168,8 +172,53 @@ func (e *engine) glideWheels(now time.Time) {
 // scrollContainerAt returns the innermost scroll container the pointer at
 // p is over, as the wheel finds it: the element at p or one around it
 // that scrolls, for a view rebuilt since the notch came.
+// wheelContainerKeyed returns the scroll container under p, preferring
+// one whose key is key (the container a glide was given, remade by a
+// rebuild). It falls back to scrollContainerAt.
+func (e *engine) wheelContainerKeyed(p Point, key any) nodeID {
+	if rebuildCompat && key != nil {
+		// The element the view remade with that key, wherever it is: the
+		// layer's content may not be laid out yet this frame, so what is
+		// under the pointer can still be the window's own tree.
+		for id, k := range e.keys {
+			if e.keysEqual(k, key) && e.n(id).flags&flagRemoved == 0 && e.scrollContainer(id) {
+				return id
+			}
+		}
+		h := e.deepHit(p)
+		for id := h; id != 0; id = e.n(id).parent {
+			if e.keysEqual(e.nodeKey(id), key) && e.scrollContainer(id) {
+				return id
+			}
+		}
+	}
+	return e.scrollContainerAt(p)
+}
+
+// scrollContainer reports whether id scrolls, as scrollContainerAt's walk
+// decides.
+func (e *engine) scrollContainer(id nodeID) bool {
+	if x := e.ext[id]; x != nil && (x.virt != nil || x.onScroll != nil) {
+		return true
+	}
+	sx, sy := e.style(id).scrolls()
+	return sx || sy
+}
+
 func (e *engine) scrollContainerAt(p Point) nodeID {
 	h, under := e.hitUnder(p)
+	if rebuildCompat {
+		for i := len(e.layers) - 1; i >= 0; i-- {
+			l := e.layers[i]
+			hh := e.hitAny(l.root, p, 0, 0, false)
+			println("TEMP layer", i, "hit", int(hh), "root", int(l.root), "flags", int(l.flags))
+		}
+		println("TEMP scrollContainerAt deepHit", int(e.deepHit(p)), "hitUnder", int(h), "pt", int(p.X), int(p.Y))
+		// A layer's content (a popover's inner scroll) is what the
+		// pointer is over; hitUnder only tests the main tree and would
+		// hand the glide the window's own scroll container.
+		h = e.deepHit(p)
+	}
 	for id := h; id != 0; id = e.n(id).parent {
 		if x := e.ext[id]; x != nil && (x.virt != nil || x.onScroll != nil) {
 			return id

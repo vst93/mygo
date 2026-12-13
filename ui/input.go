@@ -1612,7 +1612,6 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 	}
 	hit := e.deepHit(p)
 	for id := hit; id != 0; id = e.n(id).parent {
-		_ = id
 	}
 	// From the innermost element out, the first handler to take it: one
 	// leaving it passes it on to the handlers around it, as an editor
@@ -1684,7 +1683,10 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 			}
 			if !precise && !e.reduceMotion {
 				// A wheel's notches glide, as browsers scroll them; a
-				// touchpad's small moves already follow the fingers.
+				// touchpad's small moves already follow the fingers. The
+				// glide adopts what is under the pointer as it eases, so
+				// the pointer follows the wheel's place.
+				e.pointer = p
 				e.wheelScroll(id, dx, dy)
 				return true, dx != 0
 			}
