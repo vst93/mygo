@@ -983,8 +983,14 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	if button == 0 {
 		e.setState(target, statePressed, true)
 	}
-	if clicks <= 1 || target != last && last != 0 {
+	if clicks <= 1 || last != 0 && !e.samePressTarget(target, last) {
 		e.countBase = max(clicks-1, 0)
+	}
+	if clicks > 1 && rebuildCompat {
+		// The window told the clicks in a row itself (a tester counting
+		// them, a remote driving it): its count stands, though the
+		// element under the pointer was remade between the clicks.
+		e.countBase = 0
 	}
 	clicks = max(clicks-e.countBase, 0)
 	e.countAt = target
@@ -1814,4 +1820,21 @@ func (e *engine) takesAt(id nodeID, p Point, r Rect) bool {
 		return true
 	}
 	return x.in.takes(p, r)
+}
+
+// samePressTarget reports whether a and b are the same element to count
+// clicks in a row on: a view rebuilt every frame remakes it, and its key
+// or label tells it.
+func (e *engine) samePressTarget(a, b nodeID) bool {
+	if a == b {
+		return true
+	}
+	if !rebuildCompat || a == 0 || b == 0 || a == noCount || b == noCount {
+		return false
+	}
+	if ka, kb := e.nodeKey(a), e.nodeKey(b); ka != nil && kb != nil {
+		return e.keysEqual(ka, kb)
+	}
+	la, lb := e.x(a).label, e.x(b).label
+	return la != "" && la == lb
 }
