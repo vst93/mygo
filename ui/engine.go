@@ -218,6 +218,7 @@ type engine struct {
 	// focusOrphan is the key of the element that held the focus when the
 	// view rebuilt it away (an immediate-mode view rebuilds every frame):
 	// the element given that key takes the focus again.
+	pressOrphanKey      any
 	focusOrphan         bool
 	focusOrphanKey      any
 	focusOrphanKeyboard bool

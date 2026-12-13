@@ -509,6 +509,14 @@ func (e *engine) setNodeKey(id nodeID, k any) {
 		e.keys = make(map[nodeID]any)
 	}
 	e.keys[id] = k
+	if rebuildCompat && e.pressOrphanKey != nil && e.keysEqual(e.pressOrphanKey, k) {
+		// The element the press was on, remade: it takes the press on.
+		e.pressOrphanKey = nil
+		e.pressed, e.orphanPress = id, false
+		if e.pressButton == 0 {
+			e.setState(id, statePressed, true)
+		}
+	}
 	if rebuildCompat && e.focusOrphan && e.keysEqual(e.focusOrphanKey, k) {
 		// The element the view remade, given the key the focused one had:
 		// it takes the focus back.
@@ -697,6 +705,9 @@ func (e *engine) retire(id nodeID) {
 		e.wake()
 	}
 	if e.pressed == id {
+		if rebuildCompat {
+			e.pressOrphanKey = e.nodeKey(id)
+		}
 		e.pressed = 0
 		if rebuildCompat {
 			// The press goes on: a move or the release adopts the element

@@ -1073,6 +1073,17 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 			return
 		}
 	}
+	if rebuildCompat {
+		// An immediate-mode view rebuilds the pressed element between the
+		// press and the release: the release adopts what is under the
+		// pointer, which can be a child of what took the press. Clear the
+		// press from what took it too, not only from the child adopted.
+		for p := e.n(id).parent; p != 0; p = e.n(p).parent {
+			if e.n(p).state&statePressed != 0 {
+				e.setState(p, statePressed, false)
+			}
+		}
+	}
 	kind := PointerRelease
 	if canceled {
 		kind = PointerCancel
