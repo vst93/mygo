@@ -226,6 +226,7 @@ type engine struct {
 	// a rebuild took them (an immediate-mode view rebuilds every frame):
 	// the element given one of those keys takes the focus again.
 	pressOrphanKey      any
+	pressOrphanLabel    string
 	focusOrphans        []focusOrphan
 	focusOrphanKeyboard bool
 	hoveredGen          uint32
@@ -1631,6 +1632,7 @@ func (el Element) Label[V StringValue](v V) Element {
 				if x := e.x(id); x.labelBy == by {
 					x.label, x.named = s, s != ""
 					e.mark(id, dirtyAccess)
+					e.restoresPressLabel(id, s)
 				}
 			}
 		})

@@ -723,14 +723,15 @@ type pointerTracker interface {
 // track tells the hovered node's widget where the pointer is, if it
 // follows it.
 func (e *engine) track(p Point) {
-	// The innermost element following the pointer's moves hears them.
+	// Every element following the pointer's moves hears them, from the
+	// innermost out: an immediate-mode view rebuilt every frame keeps the
+	// pointer of the window on its root, as its elements are remade.
 	for id := e.hovered; id != 0; id = e.n(id).parent {
 		if xe := e.ext[id]; xe != nil && xe.onMove != nil {
 			r := e.absRect(id)
 			at := e.unpose(id, p)
 			fn := xe.onMove
 			e.handle(func() { fn(at.X-r.X, at.Y-r.Y) })
-			break
 		}
 	}
 	// The innermost that follows it, as an editor whose rows the pointer

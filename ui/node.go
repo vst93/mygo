@@ -503,6 +503,20 @@ func (e *engine) restoresFocus(k any) bool {
 	return true
 }
 
+// restoresPressLabel gives the press back to the element the rebuild
+// made under the label the pressed one had: a slider the view remakes
+// every frame keeps the drag, and its release, without a key.
+func (e *engine) restoresPressLabel(id nodeID, label string) {
+	if !rebuildCompat || label == "" || e.pressOrphanLabel != label {
+		return
+	}
+	e.pressOrphanKey, e.pressOrphanLabel = nil, ""
+	e.pressed, e.orphanPress = id, false
+	if e.pressButton == 0 {
+		e.setState(id, statePressed, true)
+	}
+}
+
 // keysEqual reports whether two keys name the same element: Go's == where
 // the types compare, else their printed form, as keys are told apart.
 func (e *engine) keysEqual(a, b any) bool {
@@ -735,6 +749,7 @@ func (e *engine) retire(id nodeID) {
 	if e.pressed == id {
 		if rebuildCompat {
 			e.pressOrphanKey = e.nodeKey(id)
+			e.pressOrphanLabel = e.x(id).label
 		}
 		e.pressed = 0
 		if rebuildCompat {

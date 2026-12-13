@@ -40,6 +40,11 @@ type Tester struct {
 	// (UsePointer).
 	ptr      PointerType
 	pressure float32
+	// lastClick, lastClickPt and clickRun count clicks in a row at one
+	// place, as the platforms do (ClickAt).
+	lastClick   time.Time
+	lastClickPt Point
+	clickRun    int
 }
 
 // testHost is a Tester's window.
@@ -688,8 +693,17 @@ func (e *engine) pressTarget(id nodeID) nodeID {
 // ClickAt presses and releases the pointer at p.
 func (t *Tester) ClickAt(p Point) {
 	m := platform.Modifiers(t.held)
+	// The system counts clicks in a row at one place, as the platforms do
+	// within their double-click time: two clicks in a row report 2.
+	if !t.lastClick.IsZero() && t.now.Sub(t.lastClick) < 500*time.Millisecond &&
+		abs32(p.X-t.lastClickPt.X) <= 2 && abs32(p.Y-t.lastClickPt.Y) <= 2 {
+		t.clickRun++
+	} else {
+		t.clickRun = 1
+	}
+	t.lastClick, t.lastClickPt = t.now, p
 	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: m})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Clicks: 1, Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Clicks: t.clickRun, Mods: m})
 	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Mods: m})
 	t.Frame()
 }
