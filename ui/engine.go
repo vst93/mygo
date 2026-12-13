@@ -211,6 +211,7 @@ type engine struct {
 	theme0                             *Theme
 
 	hovered, pressed, focused nodeID
+	hoveredGen               uint32
 	// primarySource and primaryText are the selection last offered as
 	// the system's PRIMARY (publishPrimary); primaryKey is what the
 	// focused editor's selection was checked at, which primaryStale says
@@ -1754,14 +1755,31 @@ func (el Element) OnClick(fn func()) Element {
 }
 
 // OnHover runs fn with true as the pointer enters the element and false
-// as it leaves.
+// as it leaves. Handlers given more than once all run, the last given
+// first, as OnPointer's: a view rebuilt every frame (an immediate-mode
+// one) adds a handler each frame, and what the app too handles is not
+// lost with it.
 func (el Element) OnHover(fn func(in bool)) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
-		e.x(id).onHover = fn
+		e.x(id).onHover = beforeHover(fn, e.x(id).onHover)
 		e.n(id).flags |= flagHovers
 	}
 	return el
+}
+
+// beforeHover returns a hover handler running fn, then then, if any.
+func beforeHover(fn, then func(bool)) func(bool) {
+	if then == nil {
+		return fn
+	}
+	if fn == nil {
+		return then
+	}
+	return func(in bool) {
+		fn(in)
+		then(in)
+	}
 }
 
 // OnPress runs fn with true as a press of the primary button or a finger
@@ -1772,7 +1790,8 @@ func (el Element) OnHover(fn func(in bool)) Element {
 //	ui.Slider(at, 0, 1).OnPress(func(down bool) { held = down })
 func (el Element) OnPress(fn func(down bool)) Element {
 	if id := el.node(); id != 0 {
-		el.c.e.x(id).onPress = fn
+		x := el.c.e.x(id)
+		x.onPress = beforeHover(fn, x.onPress)
 		el.c.e.n(id).flags |= flagClickable
 	}
 	return el

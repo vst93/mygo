@@ -751,6 +751,15 @@ func (e *engine) track(p Point) {
 	}
 }
 
+// RefreshHover finds what is under the pointer again, as a frame that moved
+// things does: an immediate-mode view rebuilds its elements every frame, and
+// what the pointer is over is the elements the frame before made.
+func RefreshHover() {
+	if c := top; c != nil && c != &outside {
+		c.e.rehover()
+	}
+}
+
 // rehover finds what is under the pointer after a frame moved things.
 func (e *engine) rehover() {
 	e.hoverMoved = e.moved
