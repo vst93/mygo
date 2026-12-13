@@ -21,6 +21,12 @@ type ScrollState struct {
 	// every frame, is not written from it before it is told where the
 	// state is (#bili-fm).
 	boundAt int
+	// firstRow, lastRow are the rows a bound virtual list showed in its
+	// last layout, written with the place, for a view rebuilt since.
+	firstRow, lastRow int
+	// anchorKey is the key of the row at the top of a bound virtual list,
+	// kept across a view rebuilt, as an immediate-mode one is every frame.
+	anchorKey any
 	place     *reactive.Signal[scrollPlace]
 	scrolling *reactive.Signal[bool]
 	// el is the container it is bound to, if any.
@@ -58,6 +64,12 @@ type scrollPlace struct{ x, y, maxX, maxY float32 }
 // NewScrollState returns the state of a container scrolled to its start.
 func NewScrollState() *ScrollState {
 	return &ScrollState{place: reactive.NewSignal(scrollPlace{}), scrolling: reactive.NewSignal(false)}
+}
+
+// VisibleRows are the rows a bound virtual list showed in its last
+// layout: 0, -1 before it laid out.
+func (s *ScrollState) VisibleRows() (first, last int) {
+	return s.firstRow, s.lastRow
 }
 
 // X and Y return how far the content is scrolled from its start, in
@@ -123,6 +135,7 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 		}
 	}
 	t, _ := e.tracks.(*scrollTracks)
+	println("TEMP TrackScroll bound, tracks nil", t == nil)
 	if t == nil {
 		t = &scrollTracks{e: e}
 		e.tracks = t
@@ -183,9 +196,14 @@ func (t *scrollTracks) sync(presented bool) {
 // as it scrolls (between frames), so that a container rebuilt before the
 // frame is presented does not take the state back to its start.
 func (t *scrollTracks) wrote(id nodeID) {
+	println("TEMP wrote call id", int(id), "states", len(t.states))
 	for _, s := range t.states {
 		println("TEMP wrote id", int(id), "state node", int(s.el.node()))
 		if s.el.node() == id {
+			if rp, ok := t.e.ext[id].virt.(rowPlacer); ok {
+				ai, ao := rp.rowPlace()
+				println("TEMP rowPlace", ai, int(ao))
+			}
 			s.write(t.e, id)
 			println("TEMP wrote row", s.row.i, "off", int(s.row.off), "place", int(s.place.Peek().y))
 		}
@@ -249,8 +267,16 @@ func (s *ScrollState) write(e *engine, id nodeID) {
 	if rp, ok := e.ext[id].virt.(rowPlacer); ok {
 		s.row.i, s.row.off = rp.rowPlace()
 		s.row.ok = true
+		if vr, ok := e.ext[id].virt.(interface{ visibleRows() (int, int) }); ok {
+			s.firstRow, s.lastRow = vr.visibleRows()
+		}
+		if ak, ok := e.ext[id].virt.(interface{ anchorKeyRows() any }); ok {
+			s.anchorKey = ak.anchorKeyRows()
+		}
 	} else {
 		s.row = rowPlace{}
+		s.firstRow, s.lastRow = 0, 0
+		s.anchorKey = nil
 	}
 	m := e.ext[id].motion
 	moving := e.n(id).flags&flagMoving != 0 && m != nil && m.tracks[propScroll] != nil

@@ -1596,6 +1596,7 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 					if x.snap != nil && precise {
 						e.snap.scrolled(id)
 					}
+					println("TEMP tracks", e.tracks != nil)
 					if t, ok := e.tracks.(*scrollTracks); ok {
 						t.wrote(id)
 					}

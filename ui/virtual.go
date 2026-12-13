@@ -388,6 +388,39 @@ func (v *virtual[T, K]) moveTo(y float64) {
 // the view starts, which a ScrollState keeps.
 func (v *virtual[T, K]) rowPlace() (int, float64) { return v.anchor, v.off }
 
+// visibleRows are the rows the container showed in its last layout, for a
+// ScrollState bound to it to keep.
+func (v *virtual[T, K]) visibleRows() (int, int) { return v.first, v.last }
+
+// anchorKeyRows is the key of the row at the top, for a ScrollState bound to
+// the container: a view rebuilt since (an immediate-mode one rebuilds every
+// frame) puts that row back at the top, not the row at the index.
+func (v *virtual[T, K]) anchorKeyRows() any {
+	if v.n == 0 {
+		return nil
+	}
+	return v.keyOf(v.at(min(max(v.anchor, 0), v.n-1)))
+}
+
+// setAnchorKeyRows puts the row of key k at the top, as far down as the
+// state had it, and reports whether the list still has that row.
+func (v *virtual[T, K]) setAnchorKeyRows(k any) bool {
+	if k == nil || v.n == 0 {
+		return false
+	}
+	kk, ok := k.(K)
+	if !ok {
+		return false
+	}
+	i, found := v.find(kk, v.anchor, false)
+	if !found {
+		return false
+	}
+	v.anchor, v.keyed = i, true
+	v.anchorKey = kk
+	return true
+}
+
 // setRowPlace shows row i at the top of the view, off DIPs into it.
 func (v *virtual[T, K]) setRowPlace(i int, off float64) {
 	v.anchor, v.off, v.keyed = max(i, 0), max(off, 0), false
@@ -431,6 +464,12 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 		// bottom, measured as the rows are placed.
 		if to := v.top(v.anchor) + v.off + dy; dy > 0 && to >= v.total()-float64(v.h)-0.5 {
 			v.want, v.wantAlign, v.wantPart, v.wantFrames = v.n-1, style.End, false, 0
+			// Also put the row place at the end as estimated, so a view
+			// that rebuilds the list before the next layout (an
+			// immediate-mode one) keeps where it went: a ScrollState
+			// bound to it records the place at once.
+			v.anchor, v.off, v.keyed = v.n-1, 0, false
+			v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 		} else {
 			v.moveTo(to)
 		}

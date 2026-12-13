@@ -873,7 +873,27 @@ func (l *ListElement[T, K]) Header(fn func(item T) bool) *ListElement[T, K] {
 
 // Visible returns the rows the list showed in its last frame, from first
 // up to last, not included.
-func (l *ListElement[T, K]) Visible() (first, last int) { return l.v.first, l.v.last }
+func (l *ListElement[T, K]) Visible() (first, last int) {
+	if l.v.first != 0 || l.v.last != 0 {
+		return l.v.first, l.v.last
+	}
+	// A list made this frame, as an immediate-mode view makes one every
+	// frame, has not placed its rows yet: where it starts is its anchor,
+	// and the rows it shows are those its height reaches.
+	if l.v.h == 0 {
+		return 0, -1
+	}
+	first = min(max(l.v.anchor, 0), max(l.v.n-1, 0))
+	last = first
+	rowH := l.v.height(first)
+	if rowH <= 0 {
+		rowH = 1
+	}
+	if fit := int(float64(l.v.h) / rowH); fit > 1 {
+		last = min(l.v.n-1, first+fit-1)
+	}
+	return first, last
+}
 
 // Style sets the list's style, as Element.Style does.
 func (l *ListElement[T, K]) Style(attrs ...style.Attr) *ListElement[T, K] {
