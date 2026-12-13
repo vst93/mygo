@@ -1146,6 +1146,13 @@ func (v *virtual[T, K]) layout(full bool) {
 		} else {
 			capped = v.scrollTo(v.want, v.wantAlign, l, t)
 		}
+		if rebuildCompat {
+			// Where the list now shows has to reach the ScrollState bound to
+			// it at once: a view rebuilt every frame re-arms it next build.
+			if t, ok := v.e.tracks.(*scrollTracks); ok {
+				t.wrote(v.id)
+			}
+		}
 		if capped && v.wantFrames < v.n/virtualMaxRows+16 {
 			// Estimates stood in for measured rows: re-aim next
 			// layout while the frontier of measured rows grows
