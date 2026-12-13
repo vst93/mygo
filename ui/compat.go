@@ -68,6 +68,25 @@ func (el Element) FocusVisibleKeyed() bool {
 	return own != "" && e.x(e.focused).label == own
 }
 
+// ScrollToRowAt shows row i of the list TrackScroll binds it to, off DIPs
+// into it: for a view rebuilt every frame, whose list is made anew each
+// frame (ScrollTo on the list made then is lost with it), and whose items
+// may have moved under the row it showed.
+func (s *ScrollState) ScrollToRowAt(i int, off float64) {
+	s.row = rowPlace{i: max(i, 0), off: max(off, 0), ok: true}
+	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{}, nil, true
+}
+
+// DebugAnchorKey tells the key of the row the state showed when it last
+// wrote, for a view that keeps its anchor across its rebuilds.
+func (s *ScrollState) DebugAnchorKey() any { return s.anchorKey }
+
+// DebugRow tells the row and offset a ScrollState holds, for the view's
+// own tests of rebuilds: temporary.
+func (s *ScrollState) DebugRow() (i int, off float64, ok bool, y float32) {
+	return s.row.i, s.row.off, s.row.ok, s.place.Peek().y
+}
+
 // AnimKey names the element's key, as its Key(…) gave it, for the
 // animations a view rebuilt every frame keeps across its builds: "" when
 // it has none, which animations of one kind on the same view then share.
