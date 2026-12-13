@@ -112,7 +112,18 @@ func (e *engine) glideWheels(now time.Time) {
 	kept := e.wheels[:0]
 	for _, g := range e.wheels {
 		if !e.alive(g.id, g.gen) {
-			continue
+			println("TEMP glide stale, pointer", int(e.pointer.X), int(e.pointer.Y))
+			// The container was rebuilt away, as an immediate-mode view
+			// rebuilds every frame: adopt the one at the pointer now, so
+			// the notches go on where they would.
+			id := e.scrollContainerAt(e.pointer)
+			println("TEMP adopt id", int(id))
+			if id == 0 {
+				continue
+			}
+			g.id, g.gen = id, e.n(id).gen
+			x, y := e.wheelAt(id)
+			g.toX, g.toY, g.lastX, g.lastY = x+g.dx, y+g.dy, x, y
 		}
 		if now.Before(g.start) {
 			// A notch came while this frame waited for the display, so the
@@ -138,6 +149,9 @@ func (e *engine) glideWheels(now time.Time) {
 		} else {
 			e.scrollBy(g.id, ddx, ddy)
 		}
+		if t, ok := e.tracks.(*scrollTracks); ok {
+			t.wrote(g.id)
+		}
 		g.lastX, g.lastY = e.wheelAt(g.id)
 		moved = moved || g.lastX != x0 || g.lastY != y0
 		// It stops there, or at the end of the content.
@@ -149,4 +163,20 @@ func (e *engine) glideWheels(now time.Time) {
 	if len(kept) > 0 {
 		e.rehover()
 	}
+}
+
+// scrollContainerAt returns the innermost scroll container the pointer at
+// p is over, as the wheel finds it: the element at p or one around it
+// that scrolls, for a view rebuilt since the notch came.
+func (e *engine) scrollContainerAt(p Point) nodeID {
+	h, under := e.hitUnder(p)
+	for id := h; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil && (x.virt != nil || x.onScroll != nil) {
+			return id
+		}
+		if sx, sy := e.style(id).scrolls(); sx || sy {
+			return id
+		}
+	}
+	return under
 }

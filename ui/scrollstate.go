@@ -16,6 +16,11 @@ import (
 //	ui.ScrollView().TrackScroll(feed).Children(posts)
 //	ui.Show(func() bool { return feed.Y() > 200 }, backToTop)
 type ScrollState struct {
+	// boundAt is the frame the container was last bound in: a state bound
+	// to a container made this frame, as an immediate-mode view makes one
+	// every frame, is not written from it before it is told where the
+	// state is (#bili-fm).
+	boundAt int
 	place     *reactive.Signal[scrollPlace]
 	scrolling *reactive.Signal[bool]
 	// el is the container it is bound to, if any.
@@ -101,11 +106,20 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 		return el
 	}
 	e := el.c.e
+	if id := el.node(); id != 0 && s.el.node() != id {
+		s.boundAt = e.stats.Frames
+	}
 	s.el = el
 	if !s.want {
 		if p := s.place.Peek(); p.x != 0 || p.y != 0 {
 			s.want, s.wantAt, s.wantA = true, [2]float32{p.x, p.y}, nil
 			s.wantRow = s.row.ok
+		} else if s.row.ok {
+			println("TEMP track wantRow row", s.row.i, "off", int(s.row.off))
+			// A list bound again, as an immediate-mode view binds one every
+			// frame: it starts at the row the state shows.
+			s.want, s.wantAt, s.wantA = true, [2]float32{}, nil
+			s.wantRow = true
 		}
 	}
 	t, _ := e.tracks.(*scrollTracks)
@@ -154,13 +168,28 @@ func (t *scrollTracks) sync(presented bool) {
 			kept = append(kept, s)
 		}
 		if presented {
-			s.write(e, id)
+			if s.boundAt != e.stats.Frames {
+				s.write(e, id)
+			}
 		} else if s.want {
 			s.apply(e, id)
 		}
 	}
 	clear(t.states[len(kept):])
 	t.states = kept
+}
+
+// wrote writes where container id is into the states bound to it, as soon
+// as it scrolls (between frames), so that a container rebuilt before the
+// frame is presented does not take the state back to its start.
+func (t *scrollTracks) wrote(id nodeID) {
+	for _, s := range t.states {
+		println("TEMP wrote id", int(id), "state node", int(s.el.node()))
+		if s.el.node() == id {
+			s.write(t.e, id)
+			println("TEMP wrote row", s.row.i, "off", int(s.row.off), "place", int(s.place.Peek().y))
+		}
+	}
 }
 
 // unbind lets go of the containers of the window's states, as it closes:
@@ -190,6 +219,7 @@ func (e *engine) scrollLimits(id nodeID) (x, y, maxX, maxY float32, rtl bool) {
 // apply scrolls the container as ScrollTo asked.
 func (s *ScrollState) apply(e *engine, id nodeID) {
 	if rp, ok := e.x(id).virt.(rowPlacer); ok && s.wantRow && virtualList(e.x(id)) != nil {
+		println("TEMP apply row", s.row.i)
 		// A list shown again: the row it showed at the top, where it was.
 		s.want, s.wantA, s.wantRow = false, nil, false
 		rp.setRowPlace(s.row.i, s.row.off)

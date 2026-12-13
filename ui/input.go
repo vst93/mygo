@@ -587,7 +587,21 @@ func (e *engine) pointerMoved(p Point, mods Modifiers) {
 	if e.pressed != 0 {
 		// The moves of a press tell the button pressing, as a slider
 		// moves for the primary button's alone.
-		e.pointerTo(e.pressed, PointerMove, p, e.pressButton, 0)
+		if e.n(e.pressed).flags&flagRemoved != 0 {
+			// The element pressed was rebuilt away (immediate-mode views):
+			// adopt what takes the press at the pointer now, so a drag goes
+			// on across frames.
+			if next := e.pressTarget(e.hit(p)); next != 0 {
+				e.setState(next, statePressed, true)
+				e.pressed = next
+				e.pressChain = nil
+			} else {
+				e.pressed = 0
+			}
+		}
+		if e.pressed != 0 {
+			e.pointerTo(e.pressed, PointerMove, p, e.pressButton, 0)
+		}
 		e.pressHover(p)
 		return
 	}
@@ -1019,7 +1033,16 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 	e.pressed = 0
 	e.setState(id, statePressed, false)
 	if e.n(id).flags&flagRemoved != 0 {
-		return
+		// The view was rebuilt between the press and the release, as an
+		// immediate-mode view is every frame: adopt what takes the press
+		// at the pointer now, when it is the same kind of target.
+		if next := e.pressTarget(e.hit(p)); next != 0 {
+			e.setState(next, statePressed, false)
+			id = next
+			e.pressChain = nil
+		} else {
+			return
+		}
 	}
 	kind := PointerRelease
 	if canceled {
@@ -1526,6 +1549,14 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 		dx, dy = dy, 0
 	}
 	hit := e.deepHit(p)
+	println("TEMP scroll hit", int(hit), "dx", int(dx), "dy", int(dy), "precise", precise)
+	for id := hit; id != 0; id = e.n(id).parent {
+		x := e.ext[id]
+		virt, osc := false, false
+		if x != nil { virt, osc = x.virt != nil, x.onScroll != nil }
+		sx, sy := e.style(id).scrolls()
+		println("TEMP chain", int(id), "virt", virt, "onScroll", osc, "scrolls", sx, sy)
+	}
 	// From the innermost element out, the first handler to take it: one
 	// leaving it passes it on to the handlers around it, as an editor
 	// scrolls under what it shows over its text. The scroll containers
@@ -1560,9 +1591,13 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 				took := false
 				fn := x.onScroll
 				e.handle(func() { took = fn(hdx, hdy) })
+				println("TEMP list onScroll took", took, "hdy", int(hdy))
 				if took {
 					if x.snap != nil && precise {
 						e.snap.scrolled(id)
+					}
+					if t, ok := e.tracks.(*scrollTracks); ok {
+						t.wrote(id)
 					}
 					now, _, _ := x.virt.bar()
 					return true, now == off
@@ -1576,6 +1611,7 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 		}
 		x := e.x(id)
 		n := e.n(id)
+		println("TEMP scroll cand id", int(id), "virt", x.virt != nil, "scrollY", int(x.scrollY), "contentH", int(x.contentH), "h", int(n.h), "sy", sy)
 		can := sy && (dy > 0 && x.scrollY < x.contentH-n.h || dy < 0 && x.scrollY > 0) ||
 			sx && (dx > 0 && x.scrollX < x.contentW-n.w || dx < 0 && x.scrollX > 0)
 		if can {
@@ -1696,6 +1732,9 @@ func (e *engine) scrollBy(id nodeID, dx, dy float32) {
 	}
 	x.scrollX, x.scrollY = sx, sy
 	e.moved++
+	if t, ok := e.tracks.(*scrollTracks); ok {
+		t.wrote(id)
+	}
 	// What it holds moves: it paints anew, and its children where they
 	// now are, as Painter.node sees that they moved. Nothing inside it is
 	// marked, which would cost as much as it holds.
