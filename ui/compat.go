@@ -46,6 +46,28 @@ func LoopDetached(period time.Duration, ease Easing) *Animated {
 	return x
 }
 
+// FocusVisibleKeyed reports whether the focused element is this one by
+// key or label (a view rebuilt every frame makes its elements anew, so
+// the node the focus was given is not the one built next): the ring
+// shows on the element given the key or the label of the focused one.
+func (el Element) FocusVisibleKeyed() bool {
+	id := el.node()
+	if id == 0 {
+		return false
+	}
+	e := el.c.e
+	if e.focused == 0 || e.focused == id || !e.focusVisible {
+		return false
+	}
+	if k := el.AnimKey(); k != "" {
+		if fmt.Sprint(e.nodeKey(e.focused)) == k {
+			return true
+		}
+	}
+	own := e.x(id).label
+	return own != "" && e.x(e.focused).label == own
+}
+
 // AnimKey names the element's key, as its Key(…) gave it, for the
 // animations a view rebuilt every frame keeps across its builds: "" when
 // it has none, which animations of one kind on the same view then share.
