@@ -823,10 +823,14 @@ func (e *engine) moveHover(id nodeID) {
 		if hoverHas(old, r) || !e.alive(r.id, r.gen) {
 			continue
 		}
-		if e.n(r.id).state&stateDisabled == 0 {
+		disabled := e.n(r.id).state&stateDisabled != 0 || (rebuildCompat && e.disabledIn(r.id, 0))
+		if !disabled {
 			e.setState(r.id, stateHover, true)
 		}
-		if x := e.ext[r.id]; x != nil && x.onHover != nil {
+		if x := e.ext[r.id]; x != nil && x.onHover != nil && !disabled {
+			// A disabled element takes no pointer events, as the system's
+			// disabled controls: a view of an immediate-mode app reads no
+			// hover on it either.
 			e.handle(func() { x.onHover(true) })
 		}
 	}
