@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
 // RebuildCompat is set by apps that port an immediate-mode view: their
@@ -24,6 +26,12 @@ func EnableRebuildCompat() { rebuildCompat = true }
 // build.
 func NewAnimatedDetached(v float32, a Animation) *Animated {
 	return newAnimated(v, a, false)
+}
+
+// NewAnimatedColorDetached is NewAnimatedColor, detached as
+// NewAnimatedDetached is.
+func NewAnimatedColorDetached(c style.Color, a Animation) *AnimatedColor {
+	return newAnimatedColor(c, a, false)
 }
 
 // LoopDetached is Loop, detached as NewAnimatedDetached is.
