@@ -112,12 +112,10 @@ func (e *engine) glideWheels(now time.Time) {
 	kept := e.wheels[:0]
 	for _, g := range e.wheels {
 		if !e.alive(g.id, g.gen) {
-			println("TEMP glide stale, pointer", int(e.pointer.X), int(e.pointer.Y))
 			// The container was rebuilt away, as an immediate-mode view
 			// rebuilds every frame: adopt the one at the pointer now, so
 			// the notches go on where they would.
 			id := e.scrollContainerAt(e.pointer)
-			println("TEMP adopt id", int(id))
 			if id == 0 {
 				continue
 			}

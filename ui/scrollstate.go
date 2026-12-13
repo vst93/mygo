@@ -131,7 +131,6 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 			s.want, s.wantAt, s.wantA = true, [2]float32{p.x, p.y}, nil
 			s.wantRow = s.row.ok
 		} else if s.row.ok {
-			println("TEMP track wantRow row", s.row.i, "off", int(s.row.off))
 			// A list bound again, as an immediate-mode view binds one every
 			// frame: it starts at the row the state shows.
 			s.want, s.wantAt, s.wantA = true, [2]float32{}, nil
@@ -139,7 +138,6 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 		}
 	}
 	t, _ := e.tracks.(*scrollTracks)
-	println("TEMP TrackScroll bound, tracks nil", t == nil)
 	if t == nil {
 		t = &scrollTracks{e: e}
 		e.tracks = t
@@ -202,16 +200,10 @@ func (t *scrollTracks) sync(presented bool) {
 // as it scrolls (between frames), so that a container rebuilt before the
 // frame is presented does not take the state back to its start.
 func (t *scrollTracks) wrote(id nodeID) {
-	println("TEMP wrote call id", int(id), "states", len(t.states))
 	for _, s := range t.states {
-		println("TEMP wrote id", int(id), "state node", int(s.el.node()))
 		if s.el.node() == id {
-			if rp, ok := t.e.ext[id].virt.(rowPlacer); ok {
-				ai, ao := rp.rowPlace()
-				println("TEMP rowPlace", ai, int(ao))
-			}
+
 			s.write(t.e, id)
-			println("TEMP wrote row", s.row.i, "off", int(s.row.off), "place", int(s.place.Peek().y))
 		}
 	}
 }
@@ -243,7 +235,6 @@ func (e *engine) scrollLimits(id nodeID) (x, y, maxX, maxY float32, rtl bool) {
 // apply scrolls the container as ScrollTo asked.
 func (s *ScrollState) apply(e *engine, id nodeID) {
 	if rp, ok := e.x(id).virt.(rowPlacer); ok && s.wantRow && virtualList(e.x(id)) != nil {
-		println("TEMP apply row", s.row.i)
 		// A list shown again: the row it showed at the top, where it was.
 		s.want, s.wantA, s.wantRow = false, nil, false
 		rp.setRowPlace(s.row.i, s.row.off)

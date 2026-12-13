@@ -1578,15 +1578,8 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 		dx, dy = dy, 0
 	}
 	hit := e.deepHit(p)
-	println("TEMP scroll hit", int(hit), "dx", int(dx), "dy", int(dy), "precise", precise)
 	for id := hit; id != 0; id = e.n(id).parent {
-		x := e.ext[id]
-		virt, osc := false, false
-		if x != nil {
-			virt, osc = x.virt != nil, x.onScroll != nil
-		}
-		sx, sy := e.style(id).scrolls()
-		println("TEMP chain", int(id), "virt", virt, "onScroll", osc, "scrolls", sx, sy)
+		_ = id
 	}
 	// From the innermost element out, the first handler to take it: one
 	// leaving it passes it on to the handlers around it, as an editor
@@ -1622,12 +1615,10 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 				took := false
 				fn := x.onScroll
 				e.handle(func() { took = fn(hdx, hdy) })
-				println("TEMP list onScroll took", took, "hdy", int(hdy))
 				if took {
 					if x.snap != nil && precise {
 						e.snap.scrolled(id)
 					}
-					println("TEMP tracks", e.tracks != nil)
 					if rebuildCompat {
 						if t, ok := e.tracks.(*scrollTracks); ok {
 							t.wrote(id)
@@ -1645,7 +1636,6 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 		}
 		x := e.x(id)
 		n := e.n(id)
-		println("TEMP scroll cand id", int(id), "virt", x.virt != nil, "scrollY", int(x.scrollY), "contentH", int(x.contentH), "h", int(n.h), "sy", sy)
 		can := sy && (dy > 0 && x.scrollY < x.contentH-n.h || dy < 0 && x.scrollY > 0) ||
 			sx && (dx > 0 && x.scrollX < x.contentW-n.w || dx < 0 && x.scrollX > 0)
 		if can {
