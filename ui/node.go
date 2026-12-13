@@ -484,6 +484,25 @@ func (e *engine) nodeKey(id nodeID) any {
 	return e.keys[id]
 }
 
+// restoresFocus reports whether k is one of the keys the focus was lost
+// with, taking them out of the list and leaving the keyboard's look as it
+// was.
+func (e *engine) restoresFocus(k any) bool {
+	at := -1
+	for i, o := range e.focusOrphans {
+		if e.keysEqual(o.key, k) {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return false
+	}
+	e.focusOrphanKeyboard = e.focusOrphans[at].keyboard
+	e.focusOrphans = nil
+	return true
+}
+
 // keysEqual reports whether two keys name the same element: Go's == where
 // the types compare, else their printed form, as keys are told apart.
 func (e *engine) keysEqual(a, b any) bool {
@@ -517,11 +536,17 @@ func (e *engine) setNodeKey(id nodeID, k any) {
 			e.setState(id, statePressed, true)
 		}
 	}
-	if rebuildCompat && e.focusOrphan && e.keysEqual(e.focusOrphanKey, k) {
-		// The element the view remade, given the key the focused one had:
-		// it takes the focus back.
-		e.focusAfter = &heldFocus{Element{c: e.ctx, id: id, gen: e.n(id).gen}, e.n(id).gen, nil}
-		e.focusOrphan, e.focusOrphanKey = false, nil
+	if rebuildCompat && len(e.focusOrphans) > 0 && e.restoresFocus(k) {
+		// The element the view remade, given a key one that held the focus
+		// had: it takes the focus back.
+		f := &heldFocus{Element{c: e.ctx, id: id, gen: e.n(id).gen}, e.n(id).gen, nil}
+		if e.heldIn(id) {
+			e.focusAfter = f
+		} else {
+			// In the same frame the element is made: the keys of the frame
+			// that follows reach it.
+			f.el.Focus()
+		}
 	}
 }
 
@@ -678,7 +703,10 @@ func (e *engine) retire(id nodeID) {
 			// The element is remade by a view rebuilt: the one given its
 			// key takes the focus back.
 			if k := e.nodeKey(id); k != nil {
-				e.focusOrphan, e.focusOrphanKey, e.focusOrphanKeyboard = true, k, e.focusVisible
+				e.focusOrphans = append(e.focusOrphans, focusOrphan{k, e.focusVisible})
+				if len(e.focusOrphans) > 8 {
+					e.focusOrphans = e.focusOrphans[len(e.focusOrphans)-8:]
+				}
 			}
 		}
 		// What follows the focus hears it went nowhere in the next frame

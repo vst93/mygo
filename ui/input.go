@@ -1215,8 +1215,12 @@ func (e *engine) setFocus(id nodeID, keyboard bool) {
 		return
 	}
 	if id != 0 {
-		// The focus moved: an element held back does not take it back.
+		// The focus moved: an element held back does not take it back, and
+		// the keys of the elements a rebuild took it from are moot.
 		e.focusAfter = nil
+		if rebuildCompat {
+			e.focusOrphans = nil
+		}
 	}
 	if id == e.focused {
 		if keyboard != e.focusVisible && id != 0 {

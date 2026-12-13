@@ -16,6 +16,13 @@ import (
 
 // engine is a window's retained interface: its nodes, styles and what
 // they last laid out and painted.
+// focusOrphan is a key of an element that held the focus when a view
+// rebuilt it away and whether the ring showed.
+type focusOrphan struct {
+	key      any
+	keyboard bool
+}
+
 type engine struct {
 	nodes  []node
 	texts  []string
@@ -215,12 +222,11 @@ type engine struct {
 	// immediate-mode view rebuilds its elements every frame): the next
 	// move or release adopts the element at the pointer.
 	orphanPress bool
-	// focusOrphan is the key of the element that held the focus when the
-	// view rebuilt it away (an immediate-mode view rebuilds every frame):
-	// the element given that key takes the focus again.
+	// focusOrphans are the keys of the elements that held the focus when
+	// a rebuild took them (an immediate-mode view rebuilds every frame):
+	// the element given one of those keys takes the focus again.
 	pressOrphanKey      any
-	focusOrphan         bool
-	focusOrphanKey      any
+	focusOrphans        []focusOrphan
 	focusOrphanKeyboard bool
 	hoveredGen          uint32
 	// primarySource and primaryText are the selection last offered as
