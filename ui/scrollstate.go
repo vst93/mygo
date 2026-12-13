@@ -269,7 +269,9 @@ func (s *ScrollState) apply(e *engine, id nodeID) {
 			// row lands where it asked, not where the state remembers.
 			return
 		}
-		// A list shown again: the row it showed at the top, where it was.
+		// A list shown again, or one whose items changed since it wrote:
+		// the row it showed at the top, by its key where the list has it,
+		// where it was.
 		rp.setRowPlace(s.row.i, s.row.off)
 		e.layout()
 		return

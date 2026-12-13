@@ -403,7 +403,21 @@ func (v *virtual[T, K]) anchorKeyRows() any {
 	if v.n == 0 {
 		return nil
 	}
-	return v.keyOf(v.at(min(max(v.anchor, 0), v.n-1)))
+	// The first row the view shows, as the last layout put it: the anchor
+	// row may lag a wheel notch written before the next layout.
+	i := v.first
+	if i < 0 || i >= v.n {
+		i = v.anchor
+	}
+	return v.keyOf(v.at(min(max(i, 0), v.n-1)))
+}
+
+// keyAtRows is the key of the row at index i, nil out of range.
+func (v *virtual[T, K]) keyAtRows(i int) any {
+	if i < 0 || i >= v.n {
+		return nil
+	}
+	return v.keyOf(v.at(i))
 }
 
 // setAnchorKeyRows puts the row of key k at the top, as far down as the
