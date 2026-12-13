@@ -103,9 +103,26 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 		panic("ui: ScrollTo to NaN")
 	}
 	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{x, y}, a, false
+	if rebuildCompat {
+		// A view rebuilt every frame reads X and Y as it set them, before
+		// the container it binds them to is laid out: an immediate view's
+		// ScrollTo wrote where it scrolled at once.
+		p := s.place.Peek()
+		p.x, p.y = x, y
+		s.place.Set(p)
+	}
 	if id := s.el.node(); id != 0 {
 		s.el.c.e.mark(id, dirtyPaint)
 	}
+}
+
+// ScrollToRow shows row i at the top of the list TrackScroll binds it to,
+// as the rows' heights known put it: for a view rebuilt every frame, whose
+// list is made anew each frame (ScrollTo on the list made then is lost
+// with it).
+func (s *ScrollState) ScrollToRow(i int) {
+	s.row = rowPlace{i: max(i, 0), ok: true}
+	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{}, nil, true
 }
 
 // TrackScroll keeps where the element, a scroll container (ScrollView, a
@@ -132,7 +149,18 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 			s.wantRow = s.row.ok
 		} else if s.row.ok {
 			// A list bound again, as an immediate-mode view binds one every
-			// frame: it starts at the row the state shows.
+			// frame: it starts at the row the state shows, unless the view
+			// scrolled it itself in this build.
+			if lw, ok := e.x(id).virt.(interface{ hasWant() bool }); ok && lw.hasWant() {
+				t, _ := e.tracks.(*scrollTracks)
+				if t == nil {
+					t = &scrollTracks{e: e}
+					e.tracks = t
+				}
+				t.states = append(t.states, s)
+				e.mark(id, dirtyPaint)
+				return el
+			}
 			s.want, s.wantAt, s.wantA = true, [2]float32{}, nil
 			s.wantRow = true
 		}
@@ -235,8 +263,13 @@ func (e *engine) scrollLimits(id nodeID) (x, y, maxX, maxY float32, rtl bool) {
 // apply scrolls the container as ScrollTo asked.
 func (s *ScrollState) apply(e *engine, id nodeID) {
 	if rp, ok := e.x(id).virt.(rowPlacer); ok && s.wantRow && virtualList(e.x(id)) != nil {
-		// A list shown again: the row it showed at the top, where it was.
 		s.want, s.wantA, s.wantRow = false, nil, false
+		if lw, ok := e.x(id).virt.(interface{ hasWant() bool }); ok && lw.hasWant() {
+			// The view scrolled the list itself this build (ScrollTo): its
+			// row lands where it asked, not where the state remembers.
+			return
+		}
+		// A list shown again: the row it showed at the top, where it was.
 		rp.setRowPlace(s.row.i, s.row.off)
 		e.layout()
 		return

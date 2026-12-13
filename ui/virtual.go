@@ -388,6 +388,10 @@ func (v *virtual[T, K]) moveTo(y float64) {
 // the view starts, which a ScrollState keeps.
 func (v *virtual[T, K]) rowPlace() (int, float64) { return v.anchor, v.off }
 
+// hasWant reports whether the view asked the list to show a row in this
+// build (ScrollTo), which a ScrollState bound to it leaves to it.
+func (v *virtual[T, K]) hasWant() bool { return v.want >= 0 }
+
 // visibleRows are the rows the container showed in its last layout, for a
 // ScrollState bound to it to keep.
 func (v *virtual[T, K]) visibleRows() (int, int) { return v.first, v.last }
