@@ -211,6 +211,10 @@ type engine struct {
 	theme0                             *Theme
 
 	hovered, pressed, focused nodeID
+	// orphanPress tells a press whose element was rebuilt away (an
+	// immediate-mode view rebuilds its elements every frame): the next
+	// move or release adopts the element at the pointer.
+	orphanPress bool
 	hoveredGen               uint32
 	// primarySource and primaryText are the selection last offered as
 	// the system's PRIMARY (publishPrimary); primaryKey is what the

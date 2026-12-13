@@ -584,6 +584,18 @@ func (e *engine) pointerMoved(p Point, mods Modifiers) {
 		e.dragBar(p)
 		return
 	}
+	if e.pressed == 0 && e.orphanPress {
+		// The element pressed was rebuilt away: what takes the press at
+		// the pointer now carries it on.
+		if next := e.pressTarget(e.hit(p)); next != 0 {
+			e.pressed = next
+			e.orphanPress = false
+			if e.pressButton == 0 {
+				e.setState(next, statePressed, true)
+			}
+			e.pressChain = nil
+		}
+	}
 	if e.pressed != 0 {
 		// The moves of a press tell the button pressing, as a slider
 		// moves for the primary button's alone.
@@ -1029,6 +1041,14 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		e.rehover()
 		e.overBars(p)
 		return
+	}
+	if e.pressed == 0 && e.orphanPress {
+		// The element pressed was rebuilt away: the release adopts what
+		// takes the press at the pointer now.
+		e.orphanPress = false
+		if next := e.pressTarget(e.hit(p)); next != 0 {
+			e.pressed = next
+		}
 	}
 	id := e.pressed
 	if id == 0 {
