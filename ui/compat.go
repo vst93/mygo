@@ -87,6 +87,19 @@ func (s *ScrollState) DebugRow() (i int, off float64, ok bool, y float32) {
 	return s.row.i, s.row.off, s.row.ok, s.place.Peek().y
 }
 
+// InWindow reports whether a window's view, handlers or effects are
+// being made or run now: a tool called outside one has no context.
+func InWindow() bool { return top != nil && top != &outside }
+
+// WindowKey names the window a view is being made in (the engine
+// itself), nil outside one: what a tool keys its state per window by.
+func WindowKey() any {
+	if top == nil || top == &outside {
+		return nil
+	}
+	return top.e
+}
+
 // AnimKey names the element's key, as its Key(…) gave it, for the
 // animations a view rebuilt every frame keeps across its builds: "" when
 // it has none, which animations of one kind on the same view then share.
