@@ -584,7 +584,7 @@ func (e *engine) pointerMoved(p Point, mods Modifiers) {
 		e.dragBar(p)
 		return
 	}
-	if e.pressed == 0 && e.orphanPress {
+	if e.pressed == 0 && e.orphanPress && rebuildCompat {
 		// The element pressed was rebuilt away: what takes the press at
 		// the pointer now carries it on.
 		if next := e.pressTarget(e.hit(p)); next != 0 {
@@ -599,7 +599,7 @@ func (e *engine) pointerMoved(p Point, mods Modifiers) {
 	if e.pressed != 0 {
 		// The moves of a press tell the button pressing, as a slider
 		// moves for the primary button's alone.
-		if e.n(e.pressed).flags&flagRemoved != 0 {
+		if rebuildCompat && e.n(e.pressed).flags&flagRemoved != 0 {
 			// The element pressed was rebuilt away (immediate-mode views):
 			// adopt what takes the press at the pointer now, so a drag goes
 			// on across frames.
@@ -1042,7 +1042,7 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		e.overBars(p)
 		return
 	}
-	if e.pressed == 0 && e.orphanPress {
+	if e.pressed == 0 && e.orphanPress && rebuildCompat {
 		// The element pressed was rebuilt away: the release adopts what
 		// takes the press at the pointer now.
 		e.orphanPress = false
@@ -1582,7 +1582,9 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 	for id := hit; id != 0; id = e.n(id).parent {
 		x := e.ext[id]
 		virt, osc := false, false
-		if x != nil { virt, osc = x.virt != nil, x.onScroll != nil }
+		if x != nil {
+			virt, osc = x.virt != nil, x.onScroll != nil
+		}
 		sx, sy := e.style(id).scrolls()
 		println("TEMP chain", int(id), "virt", virt, "onScroll", osc, "scrolls", sx, sy)
 	}
@@ -1626,8 +1628,10 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 						e.snap.scrolled(id)
 					}
 					println("TEMP tracks", e.tracks != nil)
-					if t, ok := e.tracks.(*scrollTracks); ok {
-						t.wrote(id)
+					if rebuildCompat {
+						if t, ok := e.tracks.(*scrollTracks); ok {
+							t.wrote(id)
+						}
 					}
 					now, _, _ := x.virt.bar()
 					return true, now == off
@@ -1762,8 +1766,10 @@ func (e *engine) scrollBy(id nodeID, dx, dy float32) {
 	}
 	x.scrollX, x.scrollY = sx, sy
 	e.moved++
-	if t, ok := e.tracks.(*scrollTracks); ok {
-		t.wrote(id)
+	if rebuildCompat {
+		if t, ok := e.tracks.(*scrollTracks); ok {
+			t.wrote(id)
+		}
 	}
 	// What it holds moves: it paints anew, and its children where they
 	// now are, as Painter.node sees that they moved. Nothing inside it is

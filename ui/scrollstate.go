@@ -21,6 +21,7 @@ type ScrollState struct {
 	// every frame, is not written from it before it is told where the
 	// state is (#bili-fm).
 	boundAt int
+	rebound bool
 	// firstRow, lastRow are the rows a bound virtual list showed in its
 	// last layout, written with the place, for a view rebuilt since.
 	firstRow, lastRow int
@@ -118,8 +119,11 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 		return el
 	}
 	e := el.c.e
-	if id := el.node(); id != 0 && s.el.node() != id {
-		s.boundAt = e.stats.Frames
+	// The container is bound again this frame: it is not written from it
+	// before the container knows where the state is (ids are reused by a
+	// view rebuilt).
+	if rebuildCompat {
+		s.rebound = true
 	}
 	s.el = el
 	if !s.want {
@@ -181,7 +185,9 @@ func (t *scrollTracks) sync(presented bool) {
 			kept = append(kept, s)
 		}
 		if presented {
-			if s.boundAt != e.stats.Frames {
+			if s.rebound && rebuildCompat {
+				s.rebound = false
+			} else {
 				s.write(e, id)
 			}
 		} else if s.want {

@@ -670,9 +670,11 @@ func (e *engine) retire(id nodeID) {
 	}
 	if e.pressed == id {
 		e.pressed = 0
-		// The press goes on: a move or the release adopts the element at
-		// the pointer, as a view rebuilt every frame remakes them.
-		e.orphanPress = true
+		if rebuildCompat {
+			// The press goes on: a move or the release adopts the element
+			// at the pointer, as a view rebuilt every frame remakes them.
+			e.orphanPress = true
+		}
 	}
 	if e.spaceHeld == id {
 		e.spaceHeld = 0

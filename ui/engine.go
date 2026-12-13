@@ -215,7 +215,7 @@ type engine struct {
 	// immediate-mode view rebuilds its elements every frame): the next
 	// move or release adopts the element at the pointer.
 	orphanPress bool
-	hoveredGen               uint32
+	hoveredGen  uint32
 	// primarySource and primaryText are the selection last offered as
 	// the system's PRIMARY (publishPrimary); primaryKey is what the
 	// focused editor's selection was checked at, which primaryStale says
@@ -1766,7 +1766,11 @@ func (el Element) OnClick(fn func()) Element {
 func (el Element) OnHover(fn func(in bool)) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
-		e.x(id).onHover = beforeHover(fn, e.x(id).onHover)
+		if rebuildCompat {
+			e.x(id).onHover = beforeHover(fn, e.x(id).onHover)
+		} else {
+			e.x(id).onHover = fn
+		}
 		e.n(id).flags |= flagHovers
 	}
 	return el
@@ -1795,7 +1799,11 @@ func beforeHover(fn, then func(bool)) func(bool) {
 func (el Element) OnPress(fn func(down bool)) Element {
 	if id := el.node(); id != 0 {
 		x := el.c.e.x(id)
-		x.onPress = beforeHover(fn, x.onPress)
+		if rebuildCompat {
+			x.onPress = beforeHover(fn, x.onPress)
+		} else {
+			x.onPress = fn
+		}
 		el.c.e.n(id).flags |= flagClickable
 	}
 	return el

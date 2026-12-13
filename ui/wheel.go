@@ -149,8 +149,10 @@ func (e *engine) glideWheels(now time.Time) {
 		} else {
 			e.scrollBy(g.id, ddx, ddy)
 		}
-		if t, ok := e.tracks.(*scrollTracks); ok {
-			t.wrote(g.id)
+		if rebuildCompat {
+			if t, ok := e.tracks.(*scrollTracks); ok {
+				t.wrote(g.id)
+			}
 		}
 		g.lastX, g.lastY = e.wheelAt(g.id)
 		moved = moved || g.lastX != x0 || g.lastY != y0
