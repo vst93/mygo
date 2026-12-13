@@ -143,10 +143,11 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 		return el
 	}
 	e := el.c.e
-	// The container is bound again this frame: it is not written from it
-	// before the container knows where the state is (ids are reused by a
-	// view rebuilt).
-	if rebuildCompat {
+	// The container is bound anew, another element than the state last
+	// knew: it is not written from it before the container knows where the
+	// state is. A view rebuilt every frame binds the same element again
+	// and again (its id kept), and what it writes is where it is.
+	if rebuildCompat && s.el.node() != id {
 		s.rebound = true
 	}
 	s.el = el
