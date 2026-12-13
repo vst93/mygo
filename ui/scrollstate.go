@@ -99,11 +99,16 @@ func (s *ScrollState) Scrolling() bool { return s.scrolling.Get() }
 //
 //	log.ScrollTo(0, math.MaxFloat32, ui.Smooth) // to the latest line
 func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
+	if s == nil {
+		// A zero state, as a struct made without NewScrollState: it holds
+		// no container, so there is nothing to scroll.
+		return
+	}
 	if math.IsNaN(float64(x)) || math.IsNaN(float64(y)) {
 		panic("ui: ScrollTo to NaN")
 	}
 	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{x, y}, a, false
-	if rebuildCompat {
+	if rebuildCompat && s.place != nil {
 		// A view rebuilt every frame reads X and Y as it set them, before
 		// the container it binds them to is laid out: an immediate view's
 		// ScrollTo wrote where it scrolled at once.
@@ -111,8 +116,10 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 		p.x, p.y = x, y
 		s.place.Set(p)
 	}
-	if id := s.el.node(); id != 0 {
-		s.el.c.e.mark(id, dirtyPaint)
+	if s.el.c != nil {
+		if id := s.el.node(); id != 0 {
+			s.el.c.e.mark(id, dirtyPaint)
+		}
 	}
 }
 
