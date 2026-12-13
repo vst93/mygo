@@ -1,6 +1,9 @@
 package ui
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // RebuildCompat is set by apps that port an immediate-mode view: their
 // views are rebuilt every frame, so elements are remade between a press
@@ -33,4 +36,16 @@ func LoopDetached(period time.Duration, ease Easing) *Animated {
 	x := newAnimated(frames[0].Value, Animation{}, false)
 	x.Play(frames, KeyframeOptions{Repeat: RepeatForever})
 	return x
+}
+
+// AnimKey names the element's key, as its Key(…) gave it, for the
+// animations a view rebuilt every frame keeps across its builds: "" when
+// it has none, which animations of one kind on the same view then share.
+func (el Element) AnimKey() string {
+	if id := el.node(); id != 0 {
+		if k := el.c.e.nodeKey(id); k != nil {
+			return fmt.Sprint(k)
+		}
+	}
+	return ""
 }
