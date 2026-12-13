@@ -219,11 +219,11 @@ func (t *scrollTracks) sync(presented bool) {
 			kept = append(kept, s)
 		}
 		if presented {
-			if s.rebound && rebuildCompat {
-				s.rebound = false
-			} else {
-				s.write(e, id)
-			}
+			// Where the container is, as this frame laid it out: a view
+			// rebuilt every frame makes its containers anew, and the state
+			// follows the one of this frame (its own, bound this build).
+			s.rebound = false
+			s.write(e, id)
 		} else if s.want {
 			s.apply(e, id)
 		}
