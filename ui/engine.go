@@ -1103,6 +1103,14 @@ func (e *engine) frame(now time.Time) {
 		e.rehover()
 		e.layout()
 	}
+	if rebuildCompat && e.pointerIn && e.pressed == 0 {
+		// An immediate-mode view rebuilds its elements every frame: the hover
+		// chain rehover keeps holds the nodes it saw the pointer over last
+		// frame, and they were remade since. Re-resolve the pointer over the
+		// tree this frame built before painting, so a hover the pointer
+		// entered this frame shows in this frame, not the next.
+		e.hoverAt(e.pointer)
+	}
 	e.paint()
 	if e.closing {
 		return
