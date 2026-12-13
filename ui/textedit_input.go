@@ -572,6 +572,19 @@ func (ed *textEdit) editKey(k KeyEvent) bool {
 		ed.submit()
 	case k.Key == KeyEnter && mods == 0 && ed.multi:
 		ed.editSelection("\n", editOther)
+	case typesText(k) && k.Mods&^Shift == 0:
+		// A key that types, pressed directly: the platform normally
+		// delivers text through text events, but a tester (or a remote
+		// driving the window) may send the key alone. Insert what it
+		// types, as the platform's text events do, so a space in a field
+		// is a space and not a shortcut's or a scroll's.
+		r := keyRune(k.Key)
+		if k.Key == KeySpace {
+			r = ' '
+		}
+		if r != 0 {
+			ed.insert(string(r), true, 0, 0)
+		}
 	default:
 		return false
 	}
