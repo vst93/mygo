@@ -21,6 +21,10 @@ type wheelGlide struct {
 	dx, dy       float32
 	toX, toY     float32
 	lastX, lastY float32
+	// misses counts the frames the container was not found at the
+	// frame's start, as a view rebuilt every frame has not built it yet;
+	// the pass after the build finds it.
+	misses int
 }
 
 // wheeler is a virtual list (List, GridView), which scrolls its rows by
@@ -121,11 +125,25 @@ func (e *engine) glideWheels(now time.Time) {
 			// window's own tree.
 			id := e.wheelContainerKeyed(e.pointer, g.key)
 			if id == 0 {
+				if rebuildCompat && g.misses < 3 {
+					// The view has not built the container this frame
+					// yet: the pass after the build finds it.
+					g.misses++
+					kept = append(kept, g)
+				}
 				continue
 			}
+			g.misses = 0
 			g.id, g.gen = id, e.n(id).gen
 			x, y := e.wheelAt(id)
-			g.toX, g.toY, g.lastX, g.lastY = x+g.dx, y+g.dy, x, y
+			if rebuildCompat {
+				// The offset lives in the ScrollState the view binds
+				// every frame, so where the glide goes is still right;
+				// only what moved since the last frame is taken out.
+				g.lastX, g.lastY = x, y
+			} else {
+				g.toX, g.toY, g.lastX, g.lastY = x+g.dx, y+g.dy, x, y
+			}
 		}
 		if rebuildCompat && e.n(g.id).h == 0 {
 			// Not laid out yet, as the element this frame made is not: the
