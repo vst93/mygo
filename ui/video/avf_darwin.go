@@ -474,7 +474,7 @@ func (e *avEngine) poll() {
 		send(e.player, "pause")
 		return
 	}
-	if e.state == media.Loading && e.ends.Load() != e.endsSeen && !e.outputHasPicture() && !e.pictured.Load() {
+	if e.state == media.Loading && e.ends.Load() != e.endsSeen && !outputHasPictureOf(e.output) && !e.pictured.Load() {
 		// It played to its end, and the output never had a picture of
 		// it: AVFoundation plays H.264 in AVI tagged avc1 so on macOS 27,
 		// and MJPEG in AVI on macOS 26, their tracks decodable. The
@@ -538,13 +538,11 @@ func (e *avEngine) poll() {
 	}
 }
 
-// outputHasPicture is whether the output has a picture for now that Frame
-// did not take, as one of a short video it played to its end before a
-// frame took it.
-func (e *avEngine) outputHasPicture() bool {
-	e.mu.Lock()
-	output := e.output
-	e.mu.Unlock()
+// outputHasPictureOf is whether the output has a picture for now that
+// Frame did not take, as one of a short video it played to its end before
+// a frame took it. It takes the output, not mu: poll calls it while it
+// holds mu, and taking mu again there would hang the watch goroutine.
+func outputHasPictureOf(output objc.ID) bool {
 	at := msgItemTimeForHostTime(output, sel("itemTimeForHostTime:"), caCurrentMediaTime())
 	return msgHasNewBuffer(output, sel("hasNewPixelBufferForItemTime:"), at)
 }
