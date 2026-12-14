@@ -695,15 +695,21 @@ func (t *Tester) ClickAt(p Point) {
 	m := platform.Modifiers(t.held)
 	// The system counts clicks in a row at one place, as the platforms do
 	// within their double-click time: two clicks in a row report 2.
-	if !t.lastClick.IsZero() && t.now.Sub(t.lastClick) < 500*time.Millisecond &&
+	//
+	// 只在重建兼容视图下生效：每帧重建的即时式视图需要测试器代数连击
+	// （元素每帧不同，框架自己判不出「同一目标」）；框架自带的测试
+	// 走默认行为，两次点击各自是 1，不触发双击语义。
+	clicks := 1
+	if rebuildCompat && !t.lastClick.IsZero() && t.now.Sub(t.lastClick) < 500*time.Millisecond &&
 		abs32(p.X-t.lastClickPt.X) <= 2 && abs32(p.Y-t.lastClickPt.Y) <= 2 {
 		t.clickRun++
+		clicks = t.clickRun
 	} else {
 		t.clickRun = 1
 	}
 	t.lastClick, t.lastClickPt = t.now, p
 	t.pev(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(p.X), Y: float64(p.Y), Mods: m})
-	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Clicks: t.clickRun, Mods: m})
+	t.pev(platform.SurfaceEvent{Kind: platform.PointerDown, X: float64(p.X), Y: float64(p.Y), Clicks: clicks, Mods: m})
 	t.pev(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(p.X), Y: float64(p.Y), Mods: m})
 	t.Frame()
 }

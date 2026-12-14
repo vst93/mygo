@@ -983,7 +983,9 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	if button == 0 {
 		e.setState(target, statePressed, true)
 	}
-	if clicks <= 1 || last != 0 && !e.samePressTarget(target, last) {
+	// 默认（非 compat）下与上游一致：同一元素的连续点击才算「连击」，
+	// countBase 不重置。compat 下元素每帧重建，改按 Key/标签判同一目标。
+	if clicks <= 1 || last != 0 && (rebuildCompat && !e.samePressTarget(target, last) || !rebuildCompat && target != last) {
 		e.countBase = max(clicks-1, 0)
 	}
 	if clicks > 1 && rebuildCompat {
