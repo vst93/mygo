@@ -255,3 +255,36 @@ func TestFailedStays(t *testing.T) {
 		})
 	}
 }
+
+// TestRetimeBuildsACompositionFromTrackRanges pins the item a retime
+// makes: the span inserted is each track's own timeRange, which a track
+// knows once the asset loaded, rather than a duration read from the item
+// (already squeezed, indefinite until ready) or from the asset (loaded
+// asynchronously: reading it on SetRate's thread loads it there).
+func TestRetimeBuildsACompositionFromTrackRanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rgb.mp4")
+	if err := os.WriteFile(path, rgbMP4, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := newEngine(source{url: fileURL(path), path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := eng.(*avEngine)
+	t.Cleanup(func() { _ = e.Close() })
+	// A retime to 3x: the composition takes the tracks' ranges.
+	e.mu.Lock()
+	before := e.item
+	made := e.setItem(1.0 / 3)
+	e.mu.Unlock()
+	if made == 0 {
+		t.Fatal("no item for a 3x timeline: the tracks had no range")
+	}
+	defer send(made, "release")
+	if made == before {
+		t.Fatal("the item is the same one: the timeline was not squeezed")
+	}
+	if d, ok := msgCMTime(send(made, "asset"), sel("duration")).duration(); !ok || d <= 0 {
+		t.Fatalf("the composition has no duration (%v, %v): the tracks were not inserted", d, ok)
+	}
+}

@@ -41,6 +41,7 @@ var (
 	msgSeek                func(obj objc.ID, s objc.SEL, t, before, after cmTime)
 	msgInsertTimeRange     func(obj objc.ID, s objc.SEL, span cmTimeRange, track objc.ID, at cmTime, err *objc.ID) bool
 	msgScaleTimeRange      func(obj objc.ID, s objc.SEL, span cmTimeRange, to cmTime)
+	msgTimeRange           func(obj objc.ID, s objc.SEL) cmTimeRange
 	msgSetFloat32          func(obj objc.ID, s objc.SEL, v float32)
 	msgFloat32             func(obj objc.ID, s objc.SEL) float32
 	msgSetBool             func(obj objc.ID, s objc.SEL, v bool)
@@ -116,6 +117,13 @@ func (t cmTime) duration() (time.Duration, bool) {
 
 func cmTimeOf(d time.Duration) cmTime {
 	return cmTime{Value: int64(d), Timescale: int32(time.Second), Flags: cmTimeValid}
+}
+
+// length is the length of t in nanoseconds whatever its timescale, 0
+// for an indefinite one: for comparing two ranges' lengths.
+func (t cmTime) length() time.Duration {
+	d, _ := t.duration()
+	return d
 }
 
 // wholeOf is the range the whole of d spans, from zero.
@@ -202,6 +210,7 @@ func loadAVFoundation() error {
 		purego.RegisterFunc(&msgSeek, msgSend)
 		purego.RegisterFunc(&msgInsertTimeRange, msgSend)
 		purego.RegisterFunc(&msgScaleTimeRange, msgSend)
+		purego.RegisterFunc(&msgTimeRange, msgSendStret)
 		purego.RegisterFunc(&msgSetFloat32, msgSend)
 		purego.RegisterFunc(&msgFloat32, msgSend)
 		purego.RegisterFunc(&msgSetBool, msgSend)
@@ -779,34 +788,44 @@ func (e *avEngine) setItem(factor float64) objc.ID {
 	if factor == 1 {
 		return send(send(class("AVPlayerItem"), "alloc"), "initWithAsset:", e.asset)
 	}
-	// A factor whose asset has no duration yet waits for poll, which runs
-	// again every 25 ms: reading the asset's own duration here would load it
-	// on the thread that called SetRate.
-	d, ok := msgCMTime(e.item, sel("duration")).duration()
-	if !ok || d <= 0 {
-		return 0
-	}
-	// The current item may already be squeezed, while the composition
-	// takes its tracks from the original asset.
-	d = time.Duration(float64(d) / e.factor)
+	// The span inserted is each track's own timeRange, not a duration read
+	// from the asset: an AVURLAsset loads its duration asynchronously, and
+	// reading it here would load it on the thread that called SetRate (it
+	// reads indefinite until then). A track knows its range once the asset's
+	// tracks are loaded, which poll waits for: a factor with no track range
+	// returns 0 and is retried there.
 	comp := send(class("AVMutableComposition"), "composition")
-	span := wholeOf(d)
+	var span cmTimeRange
+	var added int
 	for _, media := range []uintptr{avMediaTypeVideo, avMediaTypeAudio} {
 		tracks := send(e.asset, "tracksWithMediaType:", media)
 		if tracks == 0 || msgInt(tracks, sel("count")) == 0 {
 			continue
 		}
+		src := send(tracks, "firstObject")
+		r := msgTimeRange(src, sel("timeRange"))
+		if _, ok := r.Duration.duration(); !ok {
+			continue // the tracks are still loading
+		}
 		track := send(comp, "addMutableTrackWithMediaType:preferredTrackID:", media, int32(0))
 		if track == 0 {
 			continue
 		}
-		var insErr objc.ID
-		okIns := msgInsertTimeRange(track, sel("insertTimeRange:ofTrack:atTime:error:"), span, send(tracks, "firstObject"), span.Start, &insErr)
-		println("TEMP insert media", media, "ok", okIns, "err", insErr != 0, "spanDur", int64(span.Duration.Value), "ts", span.Duration.Timescale, "d", int64(d))
+		if !msgInsertTimeRange(track, sel("insertTimeRange:ofTrack:atTime:error:"), r, src, r.Start, nil) {
+			continue
+		}
+		if added == 0 || r.Duration.length() > span.Duration.length() {
+			span = r
+		}
+		added++
 	}
-	println("TEMP scale comp span", int64(span.Duration.Value), "to", int64(time.Duration(float64(d)*factor)), "factor", factor)
-	msgScaleTimeRange(comp, sel("scaleTimeRange:toDuration:"), span, cmTimeOf(time.Duration(float64(d)*factor)))
-	println("TEMP comp duration after scale", func() int64 { dd, _ := msgCMTime(comp, sel("duration")).duration(); return int64(dd) }())
+	if added == 0 {
+		return 0 // no track range yet: poll retries
+	}
+	// Squeeze the whole of what was inserted: the same pictures in
+	// 1/factor the time, so that AVFoundation hands the output every one.
+	d := span.Duration.length()
+	msgScaleTimeRange(comp, sel("scaleTimeRange:toDuration:"), wholeOf(d), cmTimeOf(time.Duration(float64(d)*factor)))
 	item := send(send(class("AVPlayerItem"), "alloc"), "initWithAsset:", comp)
 	send(item, "setAudioTimePitchAlgorithm:", avPitchSpectral)
 	return item
