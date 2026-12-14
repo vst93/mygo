@@ -264,7 +264,6 @@ func (d *dragger) move(p Point) bool {
 		return false
 	}
 	if dx, dy := p.X-d.from.X, p.Y-d.from.Y; dx*dx+dy*dy < dragStart*dragStart {
-		println("TEMP dragmove short", int(dx), int(dy))
 		return false
 	}
 
@@ -273,9 +272,13 @@ func (d *dragger) move(p Point) bool {
 	s := d.source(id)
 	if s == nil && rebuildCompat && d.srcKey != nil {
 		// The node the press was on was remade: take the source of the
-		// element with its key under the pointer now.
-		for h := e.deepHit(p); h != 0; h = e.n(h).parent {
-			if hs := d.source(h); hs != nil && e.keysEqual(hs.key, d.srcKey) {
+		// element remade with its key, wherever it is (the pointer may
+		// already be over another row).
+		for h, hs := range d.sources {
+			if e.keysEqual(hs.key, d.srcKey) && e.alive(h, hs.gen) {
+				delete(d.sources, h)
+				hs.gen = e.n(h).gen
+				d.sources[h] = hs
 				id, s = h, hs
 				break
 			}
