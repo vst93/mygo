@@ -800,9 +800,13 @@ func (e *avEngine) setItem(factor float64) objc.ID {
 		if track == 0 {
 			continue
 		}
-		msgInsertTimeRange(track, sel("insertTimeRange:ofTrack:atTime:error:"), span, send(tracks, "firstObject"), span.Start, nil)
+		var insErr objc.ID
+		okIns := msgInsertTimeRange(track, sel("insertTimeRange:ofTrack:atTime:error:"), span, send(tracks, "firstObject"), span.Start, &insErr)
+		println("TEMP insert media", media, "ok", okIns, "err", insErr != 0, "spanDur", int64(span.Duration.Value), "ts", span.Duration.Timescale, "d", int64(d))
 	}
+	println("TEMP scale comp span", int64(span.Duration.Value), "to", int64(time.Duration(float64(d)*factor)), "factor", factor)
 	msgScaleTimeRange(comp, sel("scaleTimeRange:toDuration:"), span, cmTimeOf(time.Duration(float64(d)*factor)))
+	println("TEMP comp duration after scale", func() int64 { dd, _ := msgCMTime(comp, sel("duration")).duration(); return int64(dd) }())
 	item := send(send(class("AVPlayerItem"), "alloc"), "initWithAsset:", comp)
 	send(item, "setAudioTimePitchAlgorithm:", avPitchSpectral)
 	return item
