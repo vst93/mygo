@@ -127,6 +127,12 @@ func (e *engine) glideWheels(now time.Time) {
 			x, y := e.wheelAt(id)
 			g.toX, g.toY, g.lastX, g.lastY = x+g.dx, y+g.dy, x, y
 		}
+		if rebuildCompat && e.n(g.id).h == 0 {
+			// Not laid out yet, as the element this frame made is not: the
+			// glide waits for the pass after the layout.
+			kept = append(kept, g)
+			continue
+		}
 		if now.Before(g.start) {
 			// A notch came while this frame waited for the display, so the
 			// frame's time is before the glide's: the glide starts with

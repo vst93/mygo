@@ -1103,6 +1103,14 @@ func (e *engine) frame(now time.Time) {
 		e.rehover()
 		e.layout()
 	}
+	if rebuildCompat && len(e.wheels) > 0 {
+		// A view rebuilt every frame makes its scroll containers anew: the
+		// glide ran before the build, on the containers that went, and moved
+		// nothing as they held no layout. What the frame laid out glides now,
+		// and the content this moved lays out again before it paints.
+		e.glideWheels(now)
+		e.layout()
+	}
 	if rebuildCompat && e.pointerIn && e.pressed == 0 {
 		// An immediate-mode view rebuilds its elements every frame: the hover
 		// chain rehover keeps holds the nodes it saw the pointer over last
