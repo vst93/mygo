@@ -527,9 +527,16 @@ func (e *avEngine) poll() {
 	if e.state == media.Ended {
 		return
 	}
-	if on := msgFloat32(e.player, sel("rate")) != 0; on != e.playing {
-		e.playing = on
-		e.follows++
+	// A retimed item starts paused whatever the player's rate was: until
+	// it is ready and the seek to where playback was has run, its rate is
+	// 0, and taking that for the viewer's intent would pause a video that
+	// is playing — and then never see it end. The intent is the viewer's
+	// until the retime is done with the item.
+	if e.rebase.Load() == 0 && e.pending == 0 {
+		if on := msgFloat32(e.player, sel("rate")) != 0; on != e.playing {
+			e.playing = on
+			e.follows++
+		}
 	}
 	if e.playing && msgInt(e.player, sel("timeControlStatus")) == avWaitingToPlay {
 		e.state = media.Buffering
