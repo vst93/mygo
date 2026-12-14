@@ -1858,7 +1858,14 @@ func (el Element) OnPress(fn func(down bool)) Element {
 func (el Element) OnPointer(fn func(PointerEvent)) Element {
 	if id := el.node(); id != 0 {
 		x := el.c.e.x(id)
-		x.onPointer, x.fingerPans = beforePointer(fn, x.onPointer), false
+		if rebuildCompat {
+			// 默认（非 compat）与上游一致：后写的处理覆盖前面的。compat
+			// 下每帧重建的视图要保留之前挂上的处理，才全部运行。
+			x.onPointer = beforePointer(fn, x.onPointer)
+		} else {
+			x.onPointer = fn
+		}
+		x.fingerPans = false
 		el.c.e.n(id).flags |= flagClickable
 	}
 	return el
