@@ -208,12 +208,6 @@ func (e *engine) scrollContainer(id nodeID) bool {
 func (e *engine) scrollContainerAt(p Point) nodeID {
 	h, under := e.hitUnder(p)
 	if rebuildCompat {
-		for i := len(e.layers) - 1; i >= 0; i-- {
-			l := e.layers[i]
-			hh := e.hitAny(l.root, p, 0, 0, false)
-			println("TEMP layer", i, "hit", int(hh), "root", int(l.root), "flags", int(l.flags))
-		}
-		println("TEMP scrollContainerAt deepHit", int(e.deepHit(p)), "hitUnder", int(h), "pt", int(p.X), int(p.Y))
 		// A layer's content (a popover's inner scroll) is what the
 		// pointer is over; hitUnder only tests the main tree and would
 		// hand the glide the window's own scroll container.
