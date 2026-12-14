@@ -1086,6 +1086,11 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 	e.pressed = 0
 	e.setState(id, statePressed, false)
 	if e.n(id).flags&flagRemoved != 0 {
+		if !rebuildCompat {
+			// Default: the element pressed went between the press and the
+			// release, and the release tells nothing, as upstream.
+			return
+		}
 		// The view was rebuilt between the press and the release, as an
 		// immediate-mode view is every frame: adopt what takes the press
 		// at the pointer now, when it is the same kind of target.
