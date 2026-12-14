@@ -235,11 +235,32 @@ func (t *scrollTracks) sync(presented bool) {
 // wrote writes where container id is into the states bound to it, as soon
 // as it scrolls (between frames), so that a container rebuilt before the
 // frame is presented does not take the state back to its start.
-func (t *scrollTracks) wrote(id nodeID) {
+func (t *scrollTracks) wrote(id nodeID) { t.wroteKey(id, nil) }
+
+// wroteKey is wrote for a container the view remade: key names the element
+// the state is bound to now, as the glide kept it.
+func (t *scrollTracks) wroteKey(id nodeID, key any) {
+	matched := false
 	for _, s := range t.states {
 		if s.el.node() == id {
-
 			s.write(t.e, id)
+			matched = true
+		}
+	}
+	if matched || !rebuildCompat {
+		return
+	}
+	// The container was remade by a view rebuilt every frame: the state is
+	// bound to the new element, and takes where the one it was made from
+	// is, by the key they share.
+	if key == nil {
+		key = t.e.nodeKey(id)
+	}
+	if key != nil {
+		for _, s := range t.states {
+			if n := s.el.node(); n != 0 && t.e.keysEqual(key, t.e.nodeKey(n)) {
+				s.write(t.e, id)
+			}
 		}
 	}
 }

@@ -153,7 +153,7 @@ func (e *engine) glideWheels(now time.Time) {
 		}
 		if rebuildCompat {
 			if t, ok := e.tracks.(*scrollTracks); ok {
-				t.wrote(g.id)
+				t.wroteKey(g.id, g.key)
 			}
 		}
 		g.lastX, g.lastY = e.wheelAt(g.id)
