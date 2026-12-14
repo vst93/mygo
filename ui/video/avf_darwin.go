@@ -726,13 +726,11 @@ func (e *avEngine) Duration() time.Duration {
 func (e *avEngine) Position() time.Duration {
 	// The item's timeline may be squeezed (retime): where playback is in
 	// the asset's timeline is what the app shows.
-	if e.factor != 1 {
-		return e.realPosition()
-	}
-	d, _ := msgCMTime(e.item, sel("currentTime")).duration()
+	d := e.realPosition()
 	if r := e.rebase.Load(); d == 0 && r > 0 {
-		// A retime's item reads zero until its seek lands: the position
-		// it was told stays, so the progress bar does not step back.
+		// A retime's item reads zero until its seek lands, squeezed or
+		// not: the position it was told stays, so the progress bar does
+		// not step back.
 		return time.Duration(r)
 	}
 	return d
@@ -775,7 +773,13 @@ func timelineFor(speed float64) (factor, rate float64) {
 // item's timeline is squeezed to.
 func (e *avEngine) realPosition() time.Duration {
 	d, _ := msgCMTime(e.item, sel("currentTime")).duration()
-	return time.Duration(float64(d) / e.factor)
+	f := e.factor
+	if f <= 0 {
+		// Before the first item is made the factor is 0: the item's own
+		// timeline is the asset's.
+		f = 1
+	}
+	return time.Duration(float64(d) / f)
 }
 
 // setItem makes an item of the asset's timeline squeezed by factor, or the
