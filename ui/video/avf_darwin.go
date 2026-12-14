@@ -475,6 +475,7 @@ func (e *avEngine) poll() {
 		return
 	}
 	if e.state == media.Loading && e.ends.Load() != e.endsSeen && !outputHasPictureOf(e.output) && !e.pictured.Load() {
+		println("TEMP fail-no-picture factor", e.factor, "pictured", e.pictured.Load(), "buf", e.buf != 0)
 		// It played to its end, and the output never had a picture of
 		// it: AVFoundation plays H.264 in AVI tagged avc1 so on macOS 27,
 		// and MJPEG in AVI on macOS 26, their tracks decodable. The
@@ -660,6 +661,7 @@ func (e *avEngine) videoTrack() (interval time.Duration, noPicture error) {
 	asset := send(e.item, "asset")
 	tracks := send(asset, "tracksWithMediaType:", avMediaTypeVideo)
 	if tracks == 0 || msgInt(tracks, sel("count")) == 0 {
+		println("TEMP videoTrack: no video tracks, factor", e.factor)
 		if all := send(asset, "tracks"); all != 0 && msgInt(all, sel("count")) > 0 {
 			return interval, errors.New("video: the system reads no video track in the video")
 		}
@@ -671,6 +673,7 @@ func (e *avEngine) videoTrack() (interval time.Duration, noPicture error) {
 		// refresh after it came due, not up to one later.
 		interval = time.Duration(float64(time.Second) / float64(fps) / 2)
 	}
+	println("TEMP videoTrack: tracks", msgInt(tracks, sel("count")), "decodable", msgBool(track, sel("isDecodable")), "fps", msgFloat32(track, sel("nominalFrameRate")), "factor", e.factor)
 	if !msgBool(track, sel("isDecodable")) {
 		codec := "its codec"
 		if descs := send(track, "formatDescriptions"); descs != 0 && msgInt(descs, sel("count")) > 0 {
