@@ -96,6 +96,7 @@ func (el Element) OnDragging(fn func(bool)) Element {
 // dragSource is what an element drags.
 type dragSource struct {
 	gen      uint32
+	key      any
 	value    any
 	valueFn  func() any
 	data     func() transfer.Data
@@ -109,9 +110,10 @@ type dragger struct {
 	e       *engine
 	sources map[nodeID]*dragSource
 	// The press of a source: src, and where the pointer pressed it.
-	src  nodeID
-	gen  uint32
-	from Point
+	src    nodeID
+	gen    uint32
+	srcKey any
+	from   Point
 	// active is the drag going on.
 	active *valueDrag
 	// at is where the pointer drags it, and scrolling cancels the step
@@ -169,7 +171,7 @@ func (el Element) dragSource() *dragSource {
 	}
 	s := d.sources[id]
 	if s == nil || s.gen != el.gen {
-		s = &dragSource{gen: el.gen}
+		s = &dragSource{gen: el.gen, key: e.nodeKey(id)}
 		d.sources[id] = s
 	}
 	return s
@@ -178,15 +180,38 @@ func (el Element) dragSource() *dragSource {
 // source returns the record of id, nil when it has none or is disabled.
 func (d *dragger) source(id nodeID) *dragSource {
 	s := d.sources[id]
+	if s != nil {
+		n := d.e.n(id)
+		if n.gen == s.gen && n.flags&flagRemoved == 0 && n.flags&flagDisabled == 0 {
+			return s
+		}
+		if !rebuildCompat || s.key == nil || !d.e.keysEqual(d.e.nodeKey(id), s.key) {
+			delete(d.sources, id)
+			s = nil
+		} else {
+			// The element was remade with the same key: the record is its
+			// own, taken over by the new node.
+			s.gen = n.gen
+		}
+	}
+	if rebuildCompat && s == nil {
+		// An immediate-mode view remakes its elements every frame: the
+		// source the pointer pressed is a node that went. Take the record
+		// of the element remade with its key, so a drag pressed on one
+		// frame's row continues on the next frame's.
+		if k := d.e.nodeKey(id); k != nil {
+			for old, os := range d.sources {
+				if d.e.keysEqual(k, os.key) {
+					delete(d.sources, old)
+					os.gen = d.e.n(id).gen
+					d.sources[id] = os
+					s = os
+					break
+				}
+			}
+		}
+	}
 	if s == nil {
-		return nil
-	}
-	n := d.e.n(id)
-	if n.gen != s.gen || n.flags&flagRemoved != 0 {
-		delete(d.sources, id)
-		return nil
-	}
-	if n.flags&flagDisabled != 0 {
 		return nil
 	}
 	return s
@@ -207,7 +232,7 @@ func (d *dragger) press(p Point, button int) {
 	e := d.e
 	for id := e.deepHit(p); id != 0; id = e.n(id).parent {
 		if d.source(id) != nil {
-			d.src, d.gen, d.from = id, e.n(id).gen, p
+			d.src, d.gen, d.srcKey, d.from = id, e.n(id).gen, d.source(id).key, p
 			return
 		}
 		if e.n(id).flags&flagTextInput != 0 {
@@ -239,14 +264,27 @@ func (d *dragger) move(p Point) bool {
 		return false
 	}
 	if dx, dy := p.X-d.from.X, p.Y-d.from.Y; dx*dx+dy*dy < dragStart*dragStart {
+		println("TEMP dragmove short", int(dx), int(dy))
 		return false
 	}
+
 	id := d.src
 	d.src = 0
 	s := d.source(id)
-	if s == nil || !e.alive(id, d.gen) {
+	if s == nil && rebuildCompat && d.srcKey != nil {
+		// The node the press was on was remade: take the source of the
+		// element with its key under the pointer now.
+		for h := e.deepHit(p); h != 0; h = e.n(h).parent {
+			if hs := d.source(h); hs != nil && e.keysEqual(hs.key, d.srcKey) {
+				id, s = h, hs
+				break
+			}
+		}
+	}
+	if s == nil || !e.alive(id, s.gen) {
 		return false
 	}
+	d.gen = s.gen
 	value := s.value
 	if s.valueFn != nil {
 		e.handle(func() { value = s.valueFn() })
