@@ -1827,6 +1827,14 @@ func beforeHover(fn, then func(bool)) func(bool) {
 // its media still while the pointer holds it.
 //
 //	ui.Slider(at, 0, 1).OnPress(func(down bool) { held = down })
+//
+// Pointer returns where the pointer is in the window, and whether it is
+// in it, as a view rebuilt every frame reads it where it builds.
+func Pointer() (Point, bool) {
+	e := here().e
+	return e.pointer, e.pointerIn
+}
+
 func (el Element) OnPress(fn func(down bool)) Element {
 	if id := el.node(); id != 0 {
 		x := el.c.e.x(id)
