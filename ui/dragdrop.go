@@ -185,6 +185,10 @@ func (d *dragger) source(id nodeID) *dragSource {
 		if n.gen == s.gen && n.flags&flagRemoved == 0 && n.flags&flagDisabled == 0 {
 			return s
 		}
+		if n.flags&flagDisabled != 0 && n.gen == s.gen && n.flags&flagRemoved == 0 {
+			// Disabled: no drag, and the record stays, as upstream's.
+			return nil
+		}
 		if !rebuildCompat || s.key == nil || !d.e.keysEqual(d.e.nodeKey(id), s.key) {
 			delete(d.sources, id)
 			s = nil
