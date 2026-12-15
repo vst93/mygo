@@ -345,6 +345,13 @@ func (e *engine) chain(id nodeID, fn func(nodeID) bool) {
 // event handles an input event of the surface, and reports whether the
 // content took it (for dragged files).
 func (e *engine) event(ev platform.SurfaceEvent) bool {
+	// An input event is a change from outside the view: a view rebuilt every
+	// frame builds again for it, and a loop that waited starts again
+	// (WakeEpoch, OnFrameIdle).
+	e.wakes++
+	if ls, ok := e.loops.(*frameLoops); ok {
+		ls.resume()
+	}
 	e.handling++
 	defer func() {
 		// A handler closed the window: it closes as the event ends.
