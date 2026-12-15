@@ -137,9 +137,14 @@ func (e *engine) glideWheels(now time.Time) {
 			g.id, g.gen = id, e.n(id).gen
 			x, y := e.wheelAt(id)
 			if rebuildCompat {
-				// The offset lives in the ScrollState the view binds
-				// every frame, so where the glide goes is still right;
-				// only what moved since the last frame is taken out.
+				// The container this frame made may not be laid out yet, so
+				// where it is scrolled reads 0 whatever the state holds: the
+				// distance the glide had left is what goes on from there, not
+				// its old target. An upward notch kept as an absolute target
+				// would read as a long way down from 0, and scroll the list
+				// down where the wheel turned it up.
+				restX, restY := g.toX-g.lastX, g.toY-g.lastY
+				g.toX, g.toY = x+restX, y+restY
 				g.lastX, g.lastY = x, y
 			} else {
 				g.toX, g.toY, g.lastX, g.lastY = x+g.dx, y+g.dy, x, y

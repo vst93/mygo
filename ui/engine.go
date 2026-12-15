@@ -151,6 +151,11 @@ type engine struct {
 	layersDue   []queuedLayers
 	layersAfter bool
 	mergeDue    func()
+	// wakes counts the frames asked for from outside a frame: an input
+	// event or the app's change, which a view rebuilt every frame takes as
+	// the reason to build again (WakeEpoch).
+	wakes uint64
+
 	// barDrag is the scroll bar's thumb the pointer drags, barOver the
 	// scroll container whose bar it is over and which (scrollbar.go).
 	barDrag     barDrag
@@ -891,6 +896,16 @@ func (e *engine) wake() {
 	if e.closed || e.closing || e.host == nil {
 		return
 	}
+	if !e.inFrame {
+		// Something outside the frame asked for one: an input event, or the
+		// app's own change through Window.Update. A view rebuilt every frame
+		// reads it, and builds again only then (WakeEpoch).
+		e.wakes++
+		if ls, ok := e.loops.(*frameLoops); ok {
+			// A loop that waited for something to build for starts again.
+			ls.resume()
+		}
+	}
 	if e.unpace != nil && !e.inFrame {
 		// What asked, as a key or the wheel, would wait for the display's
 		// next refresh at the lower rate (a fifth of a second at 5 frames
@@ -907,6 +922,42 @@ func (e *engine) wake() {
 		return
 	}
 	e.host.requestFrame()
+}
+
+// WakeEpoch returns how many frames the window asked for from outside a
+// frame: an input event, a resize, or the app's change through
+// Window.Update. A view rebuilt every frame builds again as it changes,
+// rather than every frame while nothing does: read it in the frame's loop
+// and build when it moved.
+func WakeEpoch() uint64 {
+	if c := top; c != nil && c != &outside {
+		return c.e.wakes
+	}
+	return 0
+}
+
+// FrameWork reports whether the frame has work a view rebuilt every frame
+// must build again for: layout or paint the last frame left undone, or an
+// animated value on its way. A frame loop running does not count: the loop
+// itself is what asks, and a view that builds every frame would build for
+// nothing.
+func FrameWork() bool {
+	c := top
+	if c == nil || c == &outside {
+		return false
+	}
+	e := c.e
+	if len(e.moving) > 0 || len(e.beforeLayout) > 0 || len(e.tightDirty) > 0 ||
+		e.fingersMove || len(e.wheels) > 0 || len(e.again) > 0 || e.restack ||
+		e.n(e.root).dirty&workBits != 0 || e.width != e.laidW || e.height != e.laidH {
+		return true
+	}
+	for _, l := range e.layers {
+		if !l.waits && e.n(l.root).dirty&workBits != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // moves reports whether something moves from frame to frame: tracks,
