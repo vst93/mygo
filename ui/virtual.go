@@ -439,9 +439,13 @@ func (v *virtual[T, K]) setAnchorKeyRows(k any) bool {
 	return true
 }
 
-// setRowPlace shows row i at the top of the view, off DIPs into it.
+// setRowPlace shows row i at the top of the view, off DIPs into it. off
+// below 0 is travel up past the row, which scrollBy leaves for the rows
+// above to be measured as they come to them (layout). Clamping it here
+// loses the travel an upward notch asked for: a touchpad, which scrolls
+// the rows at once rather than gliding, could not go back up.
 func (v *virtual[T, K]) setRowPlace(i int, off float64) {
-	v.anchor, v.off, v.keyed = max(i, 0), max(off, 0), false
+	v.anchor, v.off, v.keyed = max(i, 0), off, false
 	v.upLeft = 0
 	v.dropRetained()
 	v.e.stopWheel(v.id) // the app takes over from the wheel

@@ -209,8 +209,12 @@ func (e *engine) wheelContainerKeyed(p Point, key any) nodeID {
 		// The element the view remade with that key, wherever it is: the
 		// layer's content may not be laid out yet this frame, so what is
 		// under the pointer can still be the window's own tree.
+		// One laid out: a view rebuilt every frame made its containers
+		// anew this frame, and the ones made have no size before the
+		// layout — a glide adopting one moves nothing, and waits for a
+		// frame that the next build takes away again.
 		for id, k := range e.keys {
-			if e.keysEqual(k, key) && e.n(id).flags&flagRemoved == 0 && e.scrollContainer(id) {
+			if e.keysEqual(k, key) && e.n(id).flags&flagRemoved == 0 && e.scrollContainer(id) && e.n(id).h > 0 && e.n(id).w > 0 {
 				return id
 			}
 		}
@@ -241,6 +245,13 @@ func (e *engine) scrollContainerAt(p Point) nodeID {
 		// pointer is over; hitUnder only tests the main tree and would
 		// hand the glide the window's own scroll container.
 		h = e.deepHit(p)
+		// What the view made this frame is not laid out yet, so nothing of
+		// it is hit: the glide waits for the pass after the layout
+		// (glideWheels runs again there) rather than taking the window's
+		// own tree, which does not scroll.
+		if h == 0 {
+			return 0
+		}
 	}
 	for id := h; id != 0; id = e.n(id).parent {
 		if x := e.ext[id]; x != nil && (x.virt != nil || x.onScroll != nil) {
