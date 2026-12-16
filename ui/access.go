@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/egoist/mygo/internal/l10n"
@@ -186,6 +187,13 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 	// boxes, inside their borders, of the ancestors that clip, and the
 	// parts of the ancestors that paint (paintedPart), which the node
 	// cuts by its own.
+	// matchSibs counts, for each parent and role/label identity, how many
+	// siblings shared it: a rebuilt view makes new nodes each frame, and
+	// the host reuses its elements by Match.
+	var matchSibs map[accessSibKey]int
+	if rebuildCompat {
+		matchSibs = map[accessSibKey]int{}
+	}
 	// walk describes id and what is inside it, under the node at parent,
 	// and reports whether what it described depends on more than the
 	// nodes marked (volatile, accessReuse). rolesSame tells that the
@@ -363,6 +371,13 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 			if (an.Role == platform.RoleRegion || an.Role == platform.RoleForm) && an.Label == "" {
 				// Only a region or a form with a name is a landmark.
 				an.Role = platform.RoleGroup
+			}
+			if rebuildCompat {
+				parentMatch := uint64(1)
+				if parent >= 0 {
+					parentMatch = t.Nodes[parent].Match
+				}
+				an.Match = accessNodeMatch(e, id, an, parentMatch, matchSibs)
 			}
 			if x != nil && x.accessFold && parent >= 0 {
 				// Its parent's node stands for it.
@@ -1019,10 +1034,52 @@ func sameAccess(a, b *platform.AccessTree) bool {
 	return true
 }
 
+// accessSibKey names one sibling identity under a parent.
+type accessSibKey struct {
+	parent, base uint64
+}
+
+// accessNodeMatch returns a stable identity for a node of a view rebuilt
+// every frame: its parent, role and key (or label) name it across builds,
+// and how many earlier siblings shared that identity keeps duplicates
+// apart.
+func accessNodeMatch(e *engine, id nodeID, an *platform.AccessNode, parent uint64, sibs map[accessSibKey]int) uint64 {
+	const offset = uint64(14695981039346656037)
+	const prime = uint64(1099511628211)
+	mix := func(h, v uint64) uint64 {
+		h ^= v
+		return h * prime
+	}
+	str := func(h uint64, s string) uint64 {
+		for i := 0; i < len(s); i++ {
+			h ^= uint64(s[i])
+			h *= prime
+		}
+		return h * prime
+	}
+	h := mix(offset, parent)
+	h = mix(h, uint64(an.Role))
+	if k := e.nodeKey(id); k != nil {
+		h = str(h, "K")
+		if s, ok := k.(string); ok {
+			h = str(h, s)
+		} else {
+			h = str(h, fmt.Sprint(k))
+		}
+	} else {
+		h = str(h, "L")
+		h = str(h, an.Label)
+	}
+	sk := accessSibKey{parent: parent, base: h}
+	occ := sibs[sk]
+	sibs[sk] = occ + 1
+	return mix(h, uint64(occ))
+}
+
 // sameAccessNode reports whether nodes a and b are the same, field by
 // field (TestSameAccessNodeFields checks it compares every one).
 func sameAccessNode(a, b *platform.AccessNode) bool {
-	return a.ID == b.ID && a.Parent == b.Parent && a.Role == b.Role && a.Label == b.Label && a.Value == b.Value &&
+	return a.ID == b.ID && a.Match == b.Match && a.Parent == b.Parent && a.Role == b.Role && a.Label == b.Label && a.Value == b.Value &&
 		a.Bounds == b.Bounds && a.States == b.States && a.Min == b.Min && a.Max == b.Max && a.Now == b.Now && a.Step == b.Step &&
 		a.SelStart == b.SelStart && a.SelEnd == b.SelEnd && a.Placeholder == b.Placeholder && a.Description == b.Description &&
 		a.KeyShortcuts == b.KeyShortcuts && a.Level == b.Level && a.Current == b.Current && a.AutoComplete == b.AutoComplete &&

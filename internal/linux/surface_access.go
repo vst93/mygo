@@ -629,6 +629,10 @@ type accessNode struct {
 	// text is the text GtkAccessibleText reads: the value of a text field,
 	// the label of a text.
 	text []rune
+	// sentNext is the sibling GTK last got for the element: a view rebuilt
+	// every frame remakes the nodes, and the elements are kept by Match,
+	// so only a changed sibling needs telling.
+	sentNext *accessNode
 	// page is the WebKitWebView of the web view the element stands for,
 	// its only child.
 	page ptr
@@ -822,12 +826,23 @@ func (t *accessTree) update(tree *platform.AccessTree) {
 	// Match the nodes with the elements of the last tree: one whose type,
 	// role or parent changed is made anew.
 	old := t.nodes
+	oldMatch := map[uint64]*accessNode{}
+	for _, an := range old {
+		if an.n.Match != 0 {
+			oldMatch[an.n.Match] = an
+		}
+	}
 	list := make([]*accessNode, len(tree.Nodes))
 	fresh := make([]bool, len(tree.Nodes))
 	kept := make(map[*accessNode]bool, len(tree.Nodes))
 	for i := range tree.Nodes {
 		n := &tree.Nodes[i]
-		an := old[n.ID]
+		var an *accessNode
+		if n.Match != 0 {
+			an = oldMatch[n.Match]
+		} else {
+			an = old[n.ID]
+		}
 		var parent *accessNode
 		if n.Parent >= 0 {
 			parent = list[n.Parent]
@@ -911,7 +926,10 @@ func (t *accessTree) update(tree *platform.AccessTree) {
 			an.textChanged(prev)
 			// Not gtk_accessible_update_next_accessible_sibling, which drops
 			// a reference of the parent it does not hold (GTK 4.10 to 4.24).
-			gtkAccessibleSetParent(an.obj, an.parentObj(), an.nextObj())
+			if an.sentNext != an.next {
+				gtkAccessibleSetParent(an.obj, an.parentObj(), an.nextObj())
+				an.sentNext = an.next
+			}
 			if gtkAccessibleUpdatePlatformState != nil {
 				if prev.States&platform.AccessFocusable != n.States&platform.AccessFocusable {
 					gtkAccessibleUpdatePlatformState(an.obj, platformFocusable)
@@ -936,6 +954,7 @@ func (t *accessTree) update(tree *platform.AccessTree) {
 			an.setHidden(true)
 		}
 		gtkAccessibleSetParent(an.obj, an.parentObj(), an.nextObj())
+		an.sentNext = an.next
 		if top {
 			an.setHidden(false)
 		}
@@ -948,7 +967,7 @@ func (t *accessTree) update(tree *platform.AccessTree) {
 	// The focus, as the elements' focused state: the element of focus
 	// changes as it moves, and as the element is made anew, which gets the
 	// state, and is read, as one the focus moved to.
-	if an := t.nodes[tree.Focus]; tree.Focus != t.focus || an != t.focused {
+	if an := t.nodes[tree.Focus]; an != t.focused {
 		prev := t.focused
 		t.focus, t.focused = tree.Focus, an
 		if gtkAccessibleUpdatePlatformState != nil {

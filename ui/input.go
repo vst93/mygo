@@ -591,12 +591,13 @@ func (e *engine) pointerMoved(p Point, mods Modifiers) {
 		e.dragBar(p)
 		return
 	}
-	if e.pressed == 0 && e.orphanPress && rebuildCompat {
-		// The element pressed was rebuilt away: what takes the press at
-		// the pointer now carries it on.
+	if e.pressed == 0 && e.orphanPress && rebuildCompat &&
+		e.pressOrphanKey == nil && e.pressOrphanLabel == "" {
+		// The element pressed was rebuilt away, with nothing naming it:
+		// what takes the press at the pointer now carries it on.
 		if next := e.pressTarget(e.hit(p)); next != 0 {
+			e.clearPressOrphan()
 			e.pressed = next
-			e.orphanPress = false
 			if e.pressButton == 0 {
 				e.setState(next, statePressed, true)
 			}
@@ -985,6 +986,10 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	if button == 2 && middlePaste != nil && middlePaste(e, target, focus, p, keep) {
 		return
 	}
+	e.clearPressOrphan()
+	if rebuildCompat {
+		e.pressIdentity(target)
+	}
 	e.pressed, e.pressButton, e.pressMods = target, button, mods
 	e.pressTaken = false
 	if e.pressChain != nil {
@@ -1066,12 +1071,14 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		e.overBars(p)
 		return
 	}
-	if e.pressed == 0 && e.orphanPress && rebuildCompat {
-		// The element pressed was rebuilt away: the release adopts what
-		// takes the press at the pointer now. Its own pressed state was
-		// never set (it is a fresh element), so setState alone would tell
-		// no handler the press ended: what a press began hears it end.
-		e.orphanPress = false
+	if e.pressed == 0 && e.orphanPress && rebuildCompat &&
+		e.pressOrphanKey == nil && e.pressOrphanLabel == "" {
+		// The element pressed was rebuilt away, with nothing naming it:
+		// the release adopts what takes the press at the pointer now. Its
+		// own pressed state was never set (it is a fresh element), so
+		// setState alone would tell no handler the press ended: what a
+		// press began hears it end.
+		e.clearPressOrphan()
 		if next := e.pressTarget(e.hit(p)); next != 0 {
 			e.pressed = next
 			e.handle(func() {
@@ -1091,6 +1098,7 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		return
 	}
 	e.pressed = 0
+	e.clearPressOrphan()
 	e.setState(id, statePressed, false)
 	if e.n(id).flags&flagRemoved != 0 {
 		if !rebuildCompat {

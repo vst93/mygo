@@ -503,6 +503,33 @@ func (e *engine) restoresFocus(k any) bool {
 	return true
 }
 
+// clearPressOrphan forgets the press identity and any press waiting to be
+// taken over by a rebuilt element: a new press or a release ends it, so a
+// later build cannot adopt a stale one.
+func (e *engine) clearPressOrphan() {
+	e.orphanPress = false
+	e.pressOrphanKey = nil
+	e.pressOrphanLabel = ""
+}
+
+// pressIdentity records the key or label that names the pressed element,
+// so that the element a view rebuilt every frame makes in its place keeps
+// the press, wherever the pointer goes (a drag's capture), and the release
+// ends it.
+func (e *engine) pressIdentity(id nodeID) {
+	for ; id != 0; id = e.n(id).parent {
+		if k := e.nodeKey(id); k != nil {
+			e.pressOrphanKey, e.pressOrphanLabel = k, ""
+			return
+		}
+		if x := e.x(id); x != nil && x.label != "" {
+			e.pressOrphanKey, e.pressOrphanLabel = nil, x.label
+			return
+		}
+	}
+	e.pressOrphanKey, e.pressOrphanLabel = nil, ""
+}
+
 // restoresPressLabel gives the press back to the element the rebuild
 // made under the label the pressed one had: a slider the view remakes
 // every frame keeps the drag, and its release, without a key.
@@ -510,7 +537,6 @@ func (e *engine) restoresPressLabel(id nodeID, label string) {
 	if !rebuildCompat || label == "" || e.pressOrphanLabel != label {
 		return
 	}
-	e.pressOrphanKey, e.pressOrphanLabel = nil, ""
 	e.pressed, e.orphanPress = id, false
 	if e.pressButton == 0 {
 		e.setState(id, statePressed, true)
@@ -544,7 +570,6 @@ func (e *engine) setNodeKey(id nodeID, k any) {
 	e.keys[id] = k
 	if rebuildCompat && e.pressOrphanKey != nil && e.keysEqual(e.pressOrphanKey, k) {
 		// The element the press was on, remade: it takes the press on.
-		e.pressOrphanKey = nil
 		e.pressed, e.orphanPress = id, false
 		if e.pressButton == 0 {
 			e.setState(id, statePressed, true)
@@ -747,9 +772,8 @@ func (e *engine) retire(id nodeID) {
 		e.wake()
 	}
 	if e.pressed == id {
-		if rebuildCompat {
-			e.pressOrphanKey = e.nodeKey(id)
-			e.pressOrphanLabel = e.x(id).label
+		if rebuildCompat && e.pressOrphanKey == nil && e.pressOrphanLabel == "" {
+			e.pressIdentity(id)
 		}
 		e.pressed = 0
 		if rebuildCompat {
