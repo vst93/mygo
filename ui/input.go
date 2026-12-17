@@ -347,8 +347,12 @@ func (e *engine) chain(id nodeID, fn func(nodeID) bool) {
 func (e *engine) event(ev platform.SurfaceEvent) bool {
 	// An input event is a change from outside the view: a view rebuilt every
 	// frame builds again for it, and a loop that waited starts again
-	// (WakeEpoch, OnFrameIdle).
-	e.wakes++
+	// (WakeEpoch, OnFrameIdle). A pointer move alone only counts while it
+	// presses or drags (pointerMoved says so): hover handlers that need a
+	// rebuilt view ask for one themselves.
+	if ev.Kind != platform.PointerMove {
+		e.wakes++
+	}
 	if ls, ok := e.loops.(*frameLoops); ok {
 		ls.resume()
 	}
@@ -584,6 +588,12 @@ func (e *engine) commandShortcut(name string, run bool) bool {
 func (e *engine) pointerMoved(p Point, mods Modifiers) {
 	e.pointer, e.pointerIn = p, true
 	e.setMods(mods)
+	pressing := e.pressed != 0 || e.orphanPress || e.barDrag.id != 0 || e.gesture != nil
+	defer func() {
+		if pressing || e.pressed != 0 || e.orphanPress || e.barDrag.id != 0 || e.gesture != nil {
+			e.wakes++
+		}
+	}()
 	if e.gesture != nil && e.gesture.move(p) {
 		return
 	}
