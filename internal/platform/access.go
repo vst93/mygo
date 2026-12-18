@@ -26,6 +26,10 @@ type AccessTree struct {
 type AccessNode struct {
 	// ID identifies the element from frame to frame.
 	ID uint64
+	// Match, when nonzero, is a stable identity for a view rebuilt every
+	// frame, whose node IDs change each build: the host reuses the
+	// element it made for the last node with the same Match.
+	Match uint64
 	// Parent is the index of the parent node in AccessTree.Nodes, -1 for
 	// the elements at the top.
 	Parent int

@@ -101,3 +101,54 @@ func field(t *platform.AccessTree, placeholder string) string {
 	}
 	return "<none>"
 }
+
+// TestAccessMatchStableAcrossRebuilds: a view rebuilt every frame makes new
+// nodes, whose IDs change; the Match of each element stays the same, so the
+// platform reuses its accessible objects (a tab list is not realized anew
+// every frame, as GTK logs criticals for each one).
+func TestAccessMatchStableAcrossRebuilds(t *testing.T) {
+	EnableRebuildCompat()
+	defer func() { rebuildCompat = false }()
+	tick := NewSignal(0)
+	tt := NewTester(func() {
+		Dynamic(func() {
+			tick.Get()
+			Column().Children(func() {
+				Row().Role(RoleTabList).Label("Tabs").Children(func() {
+					Button("A").Key("a")
+					Button("B").Key("b")
+				})
+				Button("Go").Key("go")
+			})
+		})
+	}, 300, 200)
+	tt.UseScreenReader()
+	tt.Frame()
+	find := func(tree *platform.AccessTree, role platform.AccessRole, label string) platform.AccessNode {
+		t.Helper()
+		for _, n := range tree.Nodes {
+			if n.Role == role && n.Label == label {
+				return n
+			}
+		}
+		t.Fatalf("no node %v %q", role, label)
+		return platform.AccessNode{}
+	}
+	a := tt.Access()
+	tabs1 := find(a, RoleTabList, "Tabs")
+	go1 := find(a, RoleButton, "Go")
+	tick.Update(func(v int) int { return v + 1 })
+	tt.Frame()
+	b := tt.Access()
+	tabs2 := find(b, RoleTabList, "Tabs")
+	go2 := find(b, RoleButton, "Go")
+	if tabs1.ID == tabs2.ID {
+		t.Fatal("the rebuilt view reused node IDs: test premise does not hold")
+	}
+	if tabs1.Match == 0 || tabs1.Match != tabs2.Match {
+		t.Errorf("tab list Match changed across rebuilds: %d -> %d", tabs1.Match, tabs2.Match)
+	}
+	if go1.Match == 0 || go1.Match != go2.Match {
+		t.Errorf("button Match changed across rebuilds: %d -> %d", go1.Match, go2.Match)
+	}
+}
