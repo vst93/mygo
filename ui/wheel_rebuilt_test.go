@@ -106,3 +106,52 @@ func TestTouchpadScrollsListBackUp(t *testing.T) {
 		t.Errorf("the touchpad scrolled down to %v and back up only to %v", down, up)
 	}
 }
+
+// TestHoverRebuiltLeaves 钉住：每帧重建的视图里，悬停的元素被下一帧的
+// 重建盖住/换掉（抽屉打开盖住按钮）时，指针不动也要收到 OnHover(false)。
+// 原先 moveHover 会跳过已退休的旧节点，false 永远送不到 —— bili-fm 里按
+// key 持久化的悬停信号卡在 true，点开抽屉再关掉，按钮的白底与上浮不消失。
+func TestHoverRebuiltLeaves(t *testing.T) {
+	EnableRebuildCompat()
+	defer func() { rebuildCompat = false }()
+	tick := NewSignal(uint64(0))
+	cover := NewSignal(false)
+	var seen []bool
+	view := func() {
+		OnFrame(func(Frame) bool {
+			tick.Update(func(v uint64) uint64 { return v + 1 })
+			return true
+		})
+		Dynamic(func() {
+			tick.Get()
+			Box().Style(style.Position(style.Absolute), style.Left(40), style.Top(40), style.Width(60), style.Height(60)).
+				Key("anon-named").
+				OnHover(func(in bool) { seen = append(seen, in) })
+			if cover.Get() {
+				// 像抽屉遮罩：盖满窗口，指针下不再是按钮（遮罩自己也吃指针）。
+				Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(200), style.Height(200), style.Background(style.Hex("#000000"))).
+					Key("anon-cover").
+					OnHover(func(bool) {})
+			}
+		})
+	}
+	tt := NewTester(view, 200, 200)
+	tt.Frame()
+	tt.MoveTo(Point{70, 70})
+	tt.Advance(40 * time.Millisecond)
+	if len(seen) == 0 || !seen[len(seen)-1] {
+		t.Fatalf("指针进入元素后没有收到 OnHover(true)：%v", seen)
+	}
+	// 指针不动，遮罩盖上（抽屉打开）。
+	cover.Set(true)
+	tt.Advance(40 * time.Millisecond)
+	if len(seen) == 0 || seen[len(seen)-1] {
+		t.Errorf("元素被遮住后没有收到 OnHover(false)：%v", seen)
+	}
+	// 遮罩撤掉（抽屉关闭），指针还在：再收到 true。
+	cover.Set(false)
+	tt.Advance(40 * time.Millisecond)
+	if !seen[len(seen)-1] {
+		t.Errorf("遮罩撤掉后没有重新收到 OnHover(true)：%v", seen)
+	}
+}

@@ -279,6 +279,11 @@ type engine struct {
 	// hovered node went (retire), which the frame's end leaves.
 	hoverChain, hoverNext []movingRef
 	hoverLost             bool
+	// hoverOrphans are the hover handlers of nodes a view rebuilt every
+	// frame retired while the pointer was over them (retire): the element
+	// the rebuild makes with their key (or label) keeps the hover, and
+	// one that makes none is told the pointer left it (moveHover).
+	hoverOrphans []hoverOrphan
 	// hoverMoved is moved as the hover was last found anew (rehover).
 	hoverMoved uint32
 	// pressChain is the hover's chain as the press going on first moved,

@@ -937,6 +937,26 @@ func (e *engine) moveHover(id nodeID) {
 		next = append(next, movingRef{a, e.n(a).gen})
 	}
 	e.hoverChain, e.hoverNext = next, nil
+	// The hover handlers of the nodes a rebuilt view retired while the
+	// pointer was over them: the element the rebuild made with the same
+	// key (or label) keeps the hover, and one that made none hears the
+	// pointer leave it. Without this a rebuilt view's per-key hover
+	// signal stays true when the element is replaced by another under a
+	// still pointer (a drawer opening over it): the old node's handler
+	// is never called with false, as moveHover skipped it as dead.
+	if rebuildCompat && len(e.hoverOrphans) > 0 {
+		for _, o := range e.hoverOrphans {
+			if hoverOrphanHeld(e, next, o) {
+				// The rebuild made the element again and the pointer is
+				// over it: the new node's own handler is entered below.
+				continue
+			}
+			if fn := o.fn; fn != nil {
+				e.handle(func() { fn(false) })
+			}
+		}
+		e.hoverOrphans = e.hoverOrphans[:0]
+	}
 	for _, r := range old {
 		if !e.alive(r.id, r.gen) || hoverHas(next, r) {
 			continue
@@ -974,6 +994,56 @@ func (e *engine) moveHover(id nodeID) {
 	if e.cards != nil {
 		e.cards.moved()
 	}
+}
+
+// addHoverOrphan records the hover handler of a retired node, replacing
+// one already held for the same key or label, so a view rebuilt every
+// frame keeps one entry per element across frames.
+func (e *engine) addHoverOrphan(o hoverOrphan) {
+	for i, old := range e.hoverOrphans {
+		same := false
+		if o.key != nil && e.keysEqual(old.key, o.key) {
+			same = true
+		} else if o.label != "" && old.label == o.label {
+			same = true
+		}
+		if same {
+			e.hoverOrphans[i] = o
+			return
+		}
+	}
+	if len(e.hoverOrphans) >= 64 {
+		copy(e.hoverOrphans, e.hoverOrphans[1:])
+		e.hoverOrphans = e.hoverOrphans[:len(e.hoverOrphans)-1]
+	}
+	e.hoverOrphans = append(e.hoverOrphans, o)
+}
+
+// hoverOrphan is the hover handler of a node retired while the pointer
+// was over it, in a view rebuilt every frame: the node goes, but the
+// handler (the app's, keyed by the element's key or label) stays.
+type hoverOrphan struct {
+	key   any
+	label string
+	fn    func(bool)
+}
+
+// hoverOrphanHeld reports whether the rebuilt tree the hover moves into
+// holds an element named as the orphan was: its key if it had one, else
+// its label.
+func hoverOrphanHeld(e *engine, next []movingRef, o hoverOrphan) bool {
+	for _, r := range next {
+		if !e.alive(r.id, r.gen) {
+			continue
+		}
+		if o.key != nil && e.keysEqual(e.nodeKey(r.id), o.key) {
+			return true
+		}
+		if o.label != "" && e.x(r.id) != nil && e.x(r.id).label == o.label {
+			return true
+		}
+	}
+	return false
 }
 
 // hoverHas reports whether the chain of the hover holds r.
