@@ -788,6 +788,18 @@ func (e *engine) retire(id nodeID) {
 		e.hovered, e.hoverLost = 0, true
 		e.wake()
 	}
+	if rebuildCompat && len(e.hoverChain) > 0 && hoverHas(e.hoverChain, movingRef{id, e.n(id).gen}) {
+		// A view rebuilt every frame retires the element the pointer is
+		// over every frame: keep its hover handler by name (key or label)
+		// so the element the rebuild makes in its place keeps the hover,
+		// and one that makes none hears the pointer leave it.
+		if x := e.ext[id]; x != nil && x.onHover != nil {
+			k := e.nodeKey(id)
+			if k != nil || x.label != "" {
+				e.addHoverOrphan(hoverOrphan{key: k, label: x.label, fn: x.onHover})
+			}
+		}
+	}
 	if e.pressed == id {
 		if rebuildCompat && e.pressOrphanKey == nil && e.pressOrphanLabel == "" {
 			e.pressIdentity(id)
