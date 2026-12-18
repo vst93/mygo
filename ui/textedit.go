@@ -199,6 +199,22 @@ const maxLaid = 512
 // newTextEdit returns the editor of the element id, editing value or buf.
 func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, multi bool) *textEdit {
 	ed := &textEdit{e: e, id: id, gen: e.n(id).gen, value: value, buf: buf, multi: multi, width: -1}
+	if rebuildCompat && value != nil {
+		if old := e.textEditors[value]; old != nil && old != ed {
+			// A view rebuilt every frame makes its input anew: keep the
+			// caret, selection and the input method's marked text of the
+			// one it replaces (otherwise the caret goes back to the end
+			// and composed text is dropped each frame).
+			defer func() {
+				n := ed.n()
+				ed.caret, ed.anchor = min(old.caret, n), min(old.anchor, n)
+				ed.goal, ed.goalX = old.goal, old.goalX
+				ed.composing, ed.composeAt, ed.composeSel = old.composing, old.composeAt, old.composeSel
+				ed.hist = old.hist
+				ed.from, ed.to = min(old.from, n), min(old.to, n)
+			}()
+		}
+	}
 	middlePaste = (*engine).pastePrimary
 	if buf != nil {
 		snap := buf.Snapshot()
@@ -240,6 +256,18 @@ func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, m
 				ed.appChanged()
 			}
 		})
+		if rebuildCompat && value != nil {
+			if e.textEditors == nil {
+				e.textEditors = map[any]*textEdit{}
+			}
+			e.textEditors[value] = ed
+		}
+		if rebuildCompat && value != nil {
+			if e.textEditors == nil {
+				e.textEditors = map[any]*textEdit{}
+			}
+			e.textEditors[value] = ed
+		}
 		return ed
 	}
 	Effect(func() {
@@ -261,6 +289,12 @@ func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, m
 		ed.from, ed.to = min(ed.from, n), min(ed.to, n)
 		ed.appChanged()
 	})
+	if rebuildCompat && value != nil {
+		if e.textEditors == nil {
+			e.textEditors = map[any]*textEdit{}
+		}
+		e.textEditors[value] = ed
+	}
 	return ed
 }
 

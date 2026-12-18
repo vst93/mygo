@@ -868,6 +868,14 @@ func (e *engine) scrollBar(id nodeID, xe *nodeExt, dx, dy float32) {
 			if dy != 0 {
 				fn(0, dy)
 			}
+			// A view rebuilt every frame remakes the list next frame from its
+			// ScrollState: write where the bar moved it at once, as scrollBy
+			// does for a container, or the rebuild puts it back at its start.
+			if rebuildCompat {
+				if t, ok := e.tracks.(*scrollTracks); ok {
+					t.wrote(id)
+				}
+			}
 		})
 		return
 	}

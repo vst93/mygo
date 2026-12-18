@@ -196,3 +196,107 @@ func TestScrollbarDragInRebuiltView(t *testing.T) {
 		t.Errorf("dragging the thumb of a rebuilt scroll container scrolled nothing: y=%v", s.Y())
 	}
 }
+
+// TestListScrollbarDragInRebuiltView 钉住虚拟列表（ui.List）在每帧重建的视图
+// 里也能拖滚动条（抽屉卡片网格就是 ui.List + KeepScrollbars）。
+func TestListScrollbarDragInRebuiltView(t *testing.T) {
+	EnableRebuildCompat()
+	defer func() { rebuildCompat = false }()
+	s := NewScrollState()
+	tick := NewSignal(uint64(0))
+	items := make([]int, 200)
+	for i := range items {
+		items[i] = i
+	}
+	var l Element
+	view := func() {
+		OnFrame(func(Frame) bool {
+			tick.Update(func(v uint64) uint64 { return v + 1 })
+			return true
+		})
+		Dynamic(func() {
+			tick.Get()
+			l = List(items, func(i int) any { return i }, func(i int, _ ListRow) {
+				Box().Style(style.Height(40)).Children(func() { Textf("row %d", i) })
+			}).Style(style.Width(style.Fill), style.Height(200)).TrackScroll(s).KeepScrollbars(true).Key("list:test")
+		})
+	}
+	tt := NewTester(view, 300, 200)
+	tt.Frame()
+	g := tt.e.barGeometry(l.node(), tt.e.absRect(l.node()))
+	if !g.vertical {
+		t.Fatalf("no vertical bar: %+v", g)
+	}
+	x, y := g.v.X+g.v.W/2, g.v.Y+g.v.H/2
+	tt.MoveTo(Point{x, y})
+	tt.Press(Point{x, y}, 0)
+	for i := 1; i <= 4; i++ {
+		tt.MoveTo(Point{x, y + float32(i)*20})
+		tt.Frame()
+	}
+	tt.Release(Point{x, y + 80})
+	if s.Y() <= 0 {
+		t.Errorf("dragging a virtual list's thumb scrolled nothing: y=%v", s.Y())
+	}
+	// 点击轨道（拇指之外）应按页滚动。
+	y1 := s.Y()
+	tx := g.vTrack.X + g.vTrack.W/2
+	ty := g.vTrack.Y + g.vTrack.H - 4
+	tt.MoveTo(Point{tx, ty})
+	tt.Press(Point{tx, ty}, 0)
+	tt.Release(Point{tx, ty})
+	tt.Frame()
+	if s.Y() <= y1 {
+		t.Errorf("clicking a virtual list's track paged nothing: y %v -> %v", y1, s.Y())
+	}
+}
+
+// TestTextInputKeepsCompositionAcrossRebuilds 钉住：每帧重建的视图里，
+// 文本输入框的插入点、选区与输入法的 marked text（拼音组字）要跨重建保留。
+// 否则每帧新的 textEdit 把 caret 放回末尾、组字清零，中文输入法输入的
+// 字会倒着插到前面（用户 2026-12 报）。
+func TestTextInputKeepsCompositionAcrossRebuilds(t *testing.T) {
+	EnableRebuildCompat()
+	defer func() { rebuildCompat = false }()
+	tick := NewSignal(uint64(0))
+	val := NewSignal("")
+	view := func() {
+		OnFrame(func(Frame) bool {
+			tick.Update(func(v uint64) uint64 { return v + 1 })
+			return true
+		})
+		Dynamic(func() {
+			tick.Get()
+			TextInputBase(val).Label("field")
+		})
+	}
+	tt := NewTester(view, 300, 80)
+	tt.Frame()
+	if err := tt.Focus("field"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Compose("zhong", 5)
+	tt.Frame()
+	st := tt.TextInputState()
+	if st.Client == nil {
+		t.Fatal("no text input client")
+	}
+	mr, ok := st.Client.MarkedRange()
+	if !ok || mr.End-mr.Start != 5 {
+		t.Fatalf("组字没有跨重建保留：marked=%+v ok=%v", mr, ok)
+	}
+	tt.Frame()
+	st = tt.TextInputState()
+	if mr, ok = st.Client.MarkedRange(); !ok || mr.End-mr.Start != 5 {
+		t.Fatalf("再一帧后组字丢了：marked=%+v ok=%v", mr, ok)
+	}
+	// 提交组字后再输入，应按顺序接在后面。
+	tt.Type("中")
+	tt.Frame()
+	tt.Type("a")
+	tt.Frame()
+	if got := val.Peek(); got != "中a" {
+		t.Errorf("输入文本 = %q，应为 %q", got, "中a")
+	}
+}
