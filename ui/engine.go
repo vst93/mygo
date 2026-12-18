@@ -275,6 +275,12 @@ type engine struct {
 	// the rebuild makes with their key (or label) keeps the hover, and
 	// one that makes none is told the pointer left it (moveHover).
 	hoverOrphans []hoverOrphan
+	// textEditors are the text editors of the window by the value signal
+	// they edit, for a view rebuilt every frame: the element remade each
+	// frame takes the caret, selection and composition of the one before
+	// it (an input method's marked text would otherwise be dropped every
+	// frame).
+	textEditors map[any]*textEdit
 	// hoverMoved is moved as the hover was last found anew (rehover).
 	hoverMoved uint32
 	// pressChain is the hover's chain as the press going on first moved,

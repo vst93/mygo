@@ -752,6 +752,11 @@ func (e *engine) retire(id nodeID) {
 		e.groups.retired(e, id)
 	}
 	if x := e.ext[id]; x != nil {
+		if ed, ok := x.widget.(*textEdit); ok && ed.value != nil && rebuildCompat {
+			if e.textEditors[ed.value] == ed {
+				delete(e.textEditors, ed.value)
+			}
+		}
 		if x.owner != nil {
 			x.owner.Dispose()
 		}
