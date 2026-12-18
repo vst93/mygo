@@ -16,6 +16,18 @@ import (
 //	ui.ScrollView().TrackScroll(feed).Children(posts)
 //	ui.Show(func() bool { return feed.Y() > 200 }, backToTop)
 type ScrollState struct {
+	// boundAt is the frame the container was last bound in: a state bound
+	// to a container made this frame, as an immediate-mode view makes one
+	// every frame, is not written from it before it is told where the
+	// state is (#bili-fm).
+	boundAt int
+	rebound bool
+	// firstRow, lastRow are the rows a bound virtual list showed in its
+	// last layout, written with the place, for a view rebuilt since.
+	firstRow, lastRow int
+	// anchorKey is the key of the row at the top of a bound virtual list,
+	// kept across a view rebuilt, as an immediate-mode one is every frame.
+	anchorKey any
 	place     *reactive.Signal[scrollPlace]
 	scrolling *reactive.Signal[bool]
 	// target is where the last ScrollTo goes, while it waits for the
@@ -70,6 +82,12 @@ func NewScrollState() *ScrollState {
 	}
 }
 
+// VisibleRows are the rows a bound virtual list showed in its last
+// layout: 0, -1 before it laid out.
+func (s *ScrollState) VisibleRows() (first, last int) {
+	return s.firstRow, s.lastRow
+}
+
 // X and Y return how far the content is scrolled from its start, in
 // DIPs, as the last frame showed it: right to left (Direction), X is how
 // far it is scrolled right from its start at the right. A List's Y is as
@@ -113,14 +131,38 @@ func (s *ScrollState) Target() (x, y float32, ok bool) {
 //
 //	log.ScrollTo(0, math.MaxFloat32, ui.Smooth) // to the latest line
 func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
+	if s == nil {
+		// A zero state, as a struct made without NewScrollState: it holds
+		// no container, so there is nothing to scroll.
+		return
+	}
 	if math.IsNaN(float64(x)) || math.IsNaN(float64(y)) {
 		panic("ui: ScrollTo to NaN")
 	}
 	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{x, y}, a, false
 	s.target.Set(scrollTarget{x, y, true})
-	if id := s.el.node(); id != 0 {
-		s.el.c.e.mark(id, dirtyPaint)
+	if rebuildCompat && s.place != nil {
+		// A view rebuilt every frame reads X and Y as it set them, before
+		// the container it binds them to is laid out: an immediate view's
+		// ScrollTo wrote where it scrolled at once.
+		p := s.place.Peek()
+		p.x, p.y = x, y
+		s.place.Set(p)
 	}
+	if s.el.c != nil {
+		if id := s.el.node(); id != 0 {
+			s.el.c.e.mark(id, dirtyPaint)
+		}
+	}
+}
+
+// ScrollToRow shows row i at the top of the list TrackScroll binds it to,
+// as the rows' heights known put it: for a view rebuilt every frame, whose
+// list is made anew each frame (ScrollTo on the list made then is lost
+// with it).
+func (s *ScrollState) ScrollToRow(i int) {
+	s.row = rowPlace{i: max(i, 0), ok: true}
+	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{}, nil, true
 }
 
 // TrackScroll keeps where the element, a scroll container (ScrollView, a
@@ -134,11 +176,34 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 		return el
 	}
 	e := el.c.e
+	// The container is bound anew, another element than the state last
+	// knew: it is not written from it before the container knows where the
+	// state is. A view rebuilt every frame binds the same element again
+	// and again (its id kept), and what it writes is where it is.
+	if rebuildCompat && s.el.node() != id {
+		s.rebound = true
+	}
 	s.el = el
 	if !s.want {
 		if p := s.place.Peek(); p.x != 0 || p.y != 0 {
 			s.want, s.wantAt, s.wantA = true, [2]float32{p.x, p.y}, nil
 			s.wantRow = s.row.ok
+		} else if s.row.ok {
+			// A list bound again, as an immediate-mode view binds one every
+			// frame: it starts at the row the state shows, unless the view
+			// scrolled it itself in this build.
+			if lw, ok := e.x(id).virt.(interface{ hasWant() bool }); ok && lw.hasWant() {
+				t, _ := e.tracks.(*scrollTracks)
+				if t == nil {
+					t = &scrollTracks{e: e}
+					e.tracks = t
+				}
+				t.states = append(t.states, s)
+				e.mark(id, dirtyPaint)
+				return el
+			}
+			s.want, s.wantAt, s.wantA = true, [2]float32{}, nil
+			s.wantRow = true
 		}
 	}
 	t, _ := e.tracks.(*scrollTracks)
@@ -197,6 +262,10 @@ func (t *scrollTracks) sync(presented bool) {
 			kept = append(kept, s)
 		}
 		if presented {
+			// Where the container is, as this frame laid it out: a view
+			// rebuilt every frame makes its containers anew, and the state
+			// follows the one of this frame (its own, bound this build).
+			s.rebound = false
 			s.write(e, id)
 		} else if s.want {
 			s.apply(e, id)
@@ -204,6 +273,39 @@ func (t *scrollTracks) sync(presented bool) {
 	}
 	clear(t.states[len(kept):])
 	t.states = kept
+}
+
+// wrote writes where container id is into the states bound to it, as soon
+// as it scrolls (between frames), so that a container rebuilt before the
+// frame is presented does not take the state back to its start.
+func (t *scrollTracks) wrote(id nodeID) { t.wroteKey(id, nil) }
+
+// wroteKey is wrote for a container the view remade: key names the element
+// the state is bound to now, as the glide kept it.
+func (t *scrollTracks) wroteKey(id nodeID, key any) {
+	matched := false
+	for _, s := range t.states {
+		if s.el.node() == id {
+			s.write(t.e, id)
+			matched = true
+		}
+	}
+	if matched || !rebuildCompat {
+		return
+	}
+	// The container was remade by a view rebuilt every frame: the state is
+	// bound to the new element, and takes where the one it was made from
+	// is, by the key they share.
+	if key == nil {
+		key = t.e.nodeKey(id)
+	}
+	if key != nil {
+		for _, s := range t.states {
+			if n := s.el.node(); n != 0 && t.e.keysEqual(key, t.e.nodeKey(n)) {
+				s.write(t.e, id)
+			}
+		}
+	}
 }
 
 // unbind lets go of the containers of the window's states, as it closes:
@@ -233,8 +335,15 @@ func (e *engine) scrollLimits(id nodeID) (x, y, maxX, maxY float32, rtl bool) {
 // apply scrolls the container as ScrollTo asked.
 func (s *ScrollState) apply(e *engine, id nodeID) {
 	if rp, ok := e.x(id).virt.(rowPlacer); ok && s.wantRow && virtualList(e.x(id)) != nil {
-		// A list shown again: the row it showed at the top, where it was.
 		s.want, s.wantA, s.wantRow = false, nil, false
+		if lw, ok := e.x(id).virt.(interface{ hasWant() bool }); ok && lw.hasWant() {
+			// The view scrolled the list itself this build (ScrollTo): its
+			// row lands where it asked, not where the state remembers.
+			return
+		}
+		// A list shown again, or one whose items changed since it wrote:
+		// the row it showed at the top, by its key where the list has it,
+		// where it was.
 		rp.setRowPlace(s.row.i, s.row.off)
 		e.layout()
 		return
@@ -262,8 +371,16 @@ func (s *ScrollState) write(e *engine, id nodeID) {
 	if rp, ok := e.ext[id].virt.(rowPlacer); ok {
 		s.row.i, s.row.off = rp.rowPlace()
 		s.row.ok = true
+		if vr, ok := e.ext[id].virt.(interface{ visibleRows() (int, int) }); ok {
+			s.firstRow, s.lastRow = vr.visibleRows()
+		}
+		if ak, ok := e.ext[id].virt.(interface{ anchorKeyRows() any }); ok {
+			s.anchorKey = ak.anchorKeyRows()
+		}
 	} else {
 		s.row = rowPlace{}
+		s.firstRow, s.lastRow = 0, 0
+		s.anchorKey = nil
 	}
 	m := e.ext[id].motion
 	moving := e.n(id).flags&flagMoving != 0 && m != nil && m.tracks[propScroll] != nil

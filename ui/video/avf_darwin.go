@@ -38,6 +38,9 @@ var (
 	msgHasNewBuffer        func(obj objc.ID, s objc.SEL, t cmTime) bool
 	msgCopyBuffer          func(obj objc.ID, s objc.SEL, t cmTime, display uintptr) uintptr
 	msgSeek                func(obj objc.ID, s objc.SEL, t, before, after cmTime, done objc.Block)
+	msgInsertTimeRange     func(obj objc.ID, s objc.SEL, span cmTimeRange, track objc.ID, at cmTime, err *objc.ID) bool
+	msgScaleTimeRange      func(obj objc.ID, s objc.SEL, span cmTimeRange, to cmTime)
+	msgTimeRange           func(obj objc.ID, s objc.SEL) cmTimeRange
 	msgSetFloat32          func(obj objc.ID, s objc.SEL, v float32)
 	msgFloat32             func(obj objc.ID, s objc.SEL) float32
 	msgSetBool             func(obj objc.ID, s objc.SEL, v bool)
@@ -53,7 +56,9 @@ var (
 	// The constants of AVFoundation the engine compares and passes;
 	// CoreVideo's are picture_darwin.go's, with its functions.
 	cvPixelFormatKey, cvMetalCompatibilityKey uintptr
-	avMediaTypeVideo, avPlayedToEnd           uintptr
+	avMediaTypeVideo, avMediaTypeAudio        uintptr
+	avPitchSpectral                           uintptr
+	avPlayedToEnd                             uintptr
 
 	// endObserver is told that an item played to its end, for every
 	// engine: items has the engine of each item.
@@ -99,6 +104,18 @@ func (t cmTime) duration() (time.Duration, bool) {
 
 func cmTimeOf(d time.Duration) cmTime {
 	return cmTime{Value: int64(d), Timescale: int32(time.Second), Flags: cmTimeValid}
+}
+
+// length is the length of t in nanoseconds whatever its timescale, 0
+// for an indefinite one: for comparing two ranges' lengths.
+func (t cmTime) length() time.Duration {
+	d, _ := t.duration()
+	return d
+}
+
+// wholeOf is the range the whole of d spans, from zero.
+func wholeOf(d time.Duration) cmTimeRange {
+	return cmTimeRange{Start: cmTime{Flags: cmTimeValid, Timescale: 1}, Duration: cmTimeOf(d)}
 }
 
 var sels sync.Map
@@ -177,6 +194,9 @@ func loadAVFoundation() error {
 		purego.RegisterFunc(&msgHasNewBuffer, msgSend)
 		purego.RegisterFunc(&msgCopyBuffer, msgSend)
 		purego.RegisterFunc(&msgSeek, msgSend)
+		purego.RegisterFunc(&msgInsertTimeRange, msgSend)
+		purego.RegisterFunc(&msgScaleTimeRange, msgSend)
+		purego.RegisterFunc(&msgTimeRange, msgSendStret)
 		purego.RegisterFunc(&msgSetFloat32, msgSend)
 		purego.RegisterFunc(&msgFloat32, msgSend)
 		purego.RegisterFunc(&msgSetBool, msgSend)
@@ -193,6 +213,8 @@ func loadAVFoundation() error {
 		cvPixelFormatKey = constant(cv, "kCVPixelBufferPixelFormatTypeKey")
 		cvMetalCompatibilityKey = constant(cv, "kCVPixelBufferMetalCompatibilityKey")
 		avMediaTypeVideo = constant(av, "AVMediaTypeVideo")
+		avMediaTypeAudio = constant(av, "AVMediaTypeAudio")
+		avPitchSpectral = constant(av, "AVAudioTimePitchAlgorithmSpectral")
 		avPlayedToEnd = constant(av, "AVPlayerItemDidPlayToEndTimeNotification")
 		if class("AVPlayer") == 0 || class("AVPlayerItemVideoOutput") == 0 {
 			panic("no AVPlayer")
@@ -231,7 +253,10 @@ func toString(v any) string {
 // avEngine plays a video with an AVPlayer.
 type avEngine struct {
 	player, item, output objc.ID
-	loader               uint64 // in loaders, for bytes in memory; 0 for none
+	// asset is the video's own timeline, which a retime's composition takes
+	// its tracks from.
+	asset    objc.ID
+	loader   uint64 // in loaders, for bytes in memory; 0 for none
 	delegate             objc.ID
 	quit                 chan struct{}
 	done                 chan struct{}
@@ -271,6 +296,29 @@ type avEngine struct {
 	// picture (videoTrack): the video fails.
 	noPicture error
 	rate      float32
+	// factor is how much faster the item's timeline runs than the asset's:
+	// 1 for the asset itself, 1/speed for a timeline squeezed to play above
+	// maxFullRate (see retime).
+	factor float64
+	// pending is the factor to retime to once the asset knows its duration:
+	// an app sets the speed as it opens, while the tracks still load.
+	pending float64
+	// A seek during loading may not have landed on the old item when retime
+	// replaces it. Keep the requested position, including a seek to zero.
+	seekTo  time.Duration
+	seeking bool
+	// noRetime tells that a retime failed for good: the player keeps its own
+	// timeline and plays at the fastest full-frame rate rather than trying
+	// forever.
+	noRetime bool
+	// rebase is where playback stands while the item a retime made still
+	// seeks there: the new item's currentTime reads zero until it does, and
+	// a position that stepped back would step the progress bar back.
+	rebase atomic.Int64
+	// retired are the outputs of items a retime replaced, freed in Close:
+	// Frame takes one on the thread drawing the window, which may hold one
+	// for a frame after the watching goroutine replaced it.
+	retired []objc.ID
 
 	follows, followsSeen uint64
 	// pictured is whether the output had a picture for Frame, which sets
@@ -304,8 +352,8 @@ func newEngine(s source) (ui.VideoEngine, error) {
 		}
 		asset = send(send(class("AVURLAsset"), "alloc"), "initWithURL:options:", url, objc.ID(0))
 	}
+	e.asset = asset
 	e.item = send(send(class("AVPlayerItem"), "alloc"), "initWithAsset:", asset)
-	send(asset, "release")
 	attrs := send(class("NSDictionary"), "dictionaryWithObjects:forKeys:count:",
 		unsafe.Pointer(&[2]objc.ID{send(class("NSNumber"), "numberWithUnsignedInt:", uint32(pixelFormat420v)), send(class("NSNumber"), "numberWithBool:", true)}),
 		unsafe.Pointer(&[2]uintptr{cvPixelFormatKey, cvMetalCompatibilityKey}), uint(2))
@@ -437,6 +485,24 @@ func (e *avEngine) poll() {
 		send(e.player, "pause")
 		return
 	}
+	if e.pending != 0 {
+		if e.retime(e.pending) {
+			e.pending = 0
+		} else if msgCMTime(e.item, sel("duration")).Flags&(cmTimeIndefinite|cmTimeInfinite) != 0 {
+			// A ready live stream has no finite timeline to squeeze. A
+			// file still loading is different: wait for its metadata,
+			// however long that takes, rather than losing the speed.
+			e.pending, e.seeking, e.noRetime = 0, false, true
+			e.rate = float32(maxFullRate)
+			if e.playing && e.state != ui.VideoEnded {
+				msgSetFloat32(e.player, sel("setRate:"), e.rate)
+			}
+		}
+		return // the item changed, or its duration is still loading
+	}
+	if e.rebase.Load() != 0 && e.realPosition() > 0 {
+		e.rebase.Store(0) // the new item seeks where playback was
+	}
 	if e.state == ui.VideoLoading && e.buf == 0 {
 		// Ready once its first picture shows (Frame).
 		return
@@ -462,9 +528,16 @@ func (e *avEngine) poll() {
 	if e.state == ui.VideoEnded {
 		return
 	}
-	if on := msgFloat32(e.player, sel("rate")) != 0; on != e.playing {
-		e.playing = on
-		e.follows++
+	// A retimed item starts paused whatever the player's rate was: until
+	// it is ready and the seek to where playback was has run, its rate is
+	// 0, and taking that for the viewer's intent would pause a video that
+	// is playing — and then never see it end. The intent is the viewer's
+	// until the retime is done with the item.
+	if e.rebase.Load() == 0 && e.pending == 0 {
+		if on := msgFloat32(e.player, sel("rate")) != 0; on != e.playing {
+			e.playing = on
+			e.follows++
+		}
 	}
 	if e.playing && msgInt(e.player, sel("timeControlStatus")) == avWaitingToPlay {
 		e.state = ui.VideoBuffering
@@ -489,12 +562,17 @@ func (e *avEngine) SetWake(wake func()) {
 
 func (e *avEngine) Frame(t time.Time) (ui.VideoPicture, bool, bool) {
 	defer pooled()()
+	// The item and its output are taken together: a retime replaces both on
+	// the watching goroutine, and the old output stays alive (see retired).
+	e.mu.Lock()
+	item, output := e.item, e.output
+	e.mu.Unlock()
 	// The picture due as the frame shows, and never one from before now:
 	// a Tester's clock stands still, and the player's runs on.
 	host := caCurrentMediaTime() + max(time.Until(t), 0).Seconds()
-	at := msgItemTimeForHostTime(e.output, sel("itemTimeForHostTime:"), host)
+	at := msgItemTimeForHostTime(output, sel("itemTimeForHostTime:"), host)
 	changed := false
-	if e.buf == 0 && msgInt(e.item, sel("status")) != avStatusReadyToPlay {
+	if e.buf == 0 && msgInt(item, sel("status")) != avStatusReadyToPlay {
 		// The output may have a picture before the item knows its
 		// duration: ready is both.
 		return ui.VideoPicture{}, false, false
@@ -503,9 +581,9 @@ func (e *avEngine) Frame(t time.Time) (ui.VideoPicture, bool, bool) {
 	// before it, decoded before or played on from there, and nothing
 	// tells those from the one sought: the one showing stays, and the
 	// window looks again once the seek is done (watch).
-	if (e.buf == 0 || e.seeks.Load() == 0) && msgHasNewBuffer(e.output, sel("hasNewPixelBufferForItemTime:"), at) {
+	if (e.buf == 0 || e.seeks.Load() == 0) && msgHasNewBuffer(output, sel("hasNewPixelBufferForItemTime:"), at) {
 		e.pictured.Store(true)
-		if buf := msgCopyBuffer(e.output, sel("copyPixelBufferForItemTime:itemTimeForDisplay:"), at, 0); buf != 0 {
+		if buf := msgCopyBuffer(output, sel("copyPixelBufferForItemTime:itemTimeForDisplay:"), at, 0); buf != 0 {
 			// What drew the last one holds it still (the renderer's
 			// textures): the surface no longer shows it.
 			if e.buf != 0 {
@@ -595,12 +673,173 @@ func (e *avEngine) Size() (int, int) { return e.w, e.h }
 
 func (e *avEngine) Duration() time.Duration {
 	d, _ := msgCMTime(e.item, sel("duration")).duration()
+	if e.factor > 0 && e.factor != 1 {
+		// A squeezed timeline is 1/factor times as long as the asset's.
+		return time.Duration(float64(d) / e.factor)
+	}
 	return d
 }
 
 func (e *avEngine) Position() time.Duration {
-	d, _ := msgCMTime(e.item, sel("currentTime")).duration()
+	// The item's timeline may be squeezed (retime): where playback is in
+	// the asset's timeline is what the app shows.
+	d := e.realPosition()
+	if r := e.rebase.Load(); d == 0 && r > 0 {
+		// A retime's item reads zero until its seek lands, squeezed or
+		// not: the position it was told stays, so the progress bar does
+		// not step back.
+		return time.Duration(r)
+	}
 	return d
+}
+
+// seekSlack is the tolerance a seek may land within, in the item's timeline.
+//
+// The timeline runs 1/factor times as long as the asset's, so the same slack on
+// the viewer's clock is factor times it in the item's: without this, a squeezed
+// timeline would allow three times as much at 3x, and the picture would jump by
+// more than a second on every drag.
+func seekSlack(factor float64) time.Duration {
+	if factor <= 0 {
+		factor = 1
+	}
+	return time.Duration(float64(seekTolerance) * factor)
+}
+
+// seekTolerance is how far from the asked-for time a seek may land, so that
+// the player jumps to a key frame instead of decoding up to the exact frame.
+const seekTolerance = 500 * time.Millisecond
+
+// maxFullRate is the fastest the player shows every picture at: above it,
+// AVFoundation plays the sound and keeps the clock, but hands the video
+// output no picture at all (measured on Intel macOS: 65 frames in 1.2 s at
+// 2.0, none at 2.5, none at 3.0, at any pitch algorithm).
+const maxFullRate = 2.0
+
+// timelineFor is how much the timeline is squeezed for a speed, and the
+// rate the player then runs at: above maxFullRate the squeeze alone makes
+// the speed, so that every picture is decoded.
+func timelineFor(speed float64) (factor, rate float64) {
+	if speed > maxFullRate {
+		return 1 / speed, 1
+	}
+	return 1, speed
+}
+
+// realPosition is where playback is in the asset's timeline, whatever the
+// item's timeline is squeezed to.
+func (e *avEngine) realPosition() time.Duration {
+	d, _ := msgCMTime(e.item, sel("currentTime")).duration()
+	f := e.factor
+	if f <= 0 {
+		// Before the first item is made the factor is 0: the item's own
+		// timeline is the asset's.
+		f = 1
+	}
+	return time.Duration(float64(d) / f)
+}
+
+// setItem makes an item of the asset's timeline squeezed by factor, or the
+// asset's own item for 1. The sound keeps its pitch through the squeeze by
+// the spectral algorithm, which covers the whole range of edit rates.
+func (e *avEngine) setItem(factor float64) objc.ID {
+	if factor == 1 {
+		return send(send(class("AVPlayerItem"), "alloc"), "initWithAsset:", e.asset)
+	}
+	// The span inserted is each track's own timeRange, not a duration read
+	// from the asset: an AVURLAsset loads its duration asynchronously, and
+	// reading it here would load it on the thread that called SetRate (it
+	// reads indefinite until then). A track knows its range once the asset's
+	// tracks are loaded, which poll waits for: a factor with no track range
+	// returns 0 and is retried there.
+	comp := send(class("AVMutableComposition"), "composition")
+	var span cmTimeRange
+	var added int
+	for _, media := range []uintptr{avMediaTypeVideo, avMediaTypeAudio} {
+		tracks := send(e.asset, "tracksWithMediaType:", media)
+		if tracks == 0 || msgInt(tracks, sel("count")) == 0 {
+			continue
+		}
+		src := send(tracks, "firstObject")
+		r := msgTimeRange(src, sel("timeRange"))
+		if _, ok := r.Duration.duration(); !ok {
+			continue // the tracks are still loading
+		}
+		track := send(comp, "addMutableTrackWithMediaType:preferredTrackID:", media, int32(0))
+		if track == 0 {
+			continue
+		}
+		if !msgInsertTimeRange(track, sel("insertTimeRange:ofTrack:atTime:error:"), r, src, r.Start, nil) {
+			continue
+		}
+		if added == 0 || r.Duration.length() > span.Duration.length() {
+			span = r
+		}
+		added++
+	}
+	if added == 0 {
+		return 0 // no track range yet: poll retries
+	}
+	// Squeeze the whole of what was inserted: the same pictures in
+	// 1/factor the time, so that AVFoundation hands the output every one.
+	d := span.Duration.length()
+	msgScaleTimeRange(comp, sel("scaleTimeRange:toDuration:"), wholeOf(d), cmTimeOf(time.Duration(float64(d)*factor)))
+	item := send(send(class("AVPlayerItem"), "alloc"), "initWithAsset:", comp)
+	send(item, "setAudioTimePitchAlgorithm:", avPitchSpectral)
+	return item
+}
+
+// retime switches the item to a timeline running 1/factor times as long,
+// keeping the position and the playing state: a squeezed timeline is how
+// the player shows every picture above maxFullRate, where it hands the
+// video output none. It runs under mu.
+func (e *avEngine) retime(factor float64) bool {
+	item := e.setItem(factor)
+	if item == 0 {
+		return false
+	}
+	pos := e.realPosition()
+	if e.seeking {
+		pos = e.seekTo
+	}
+	send(e.item, "removeOutput:", e.output)
+	e.retired = append(e.retired, e.output)
+	attrs := send(class("NSDictionary"), "dictionaryWithObjects:forKeys:count:",
+		unsafe.Pointer(&[2]objc.ID{send(class("NSNumber"), "numberWithUnsignedInt:", uint32(pixelFormat420v)), send(class("NSNumber"), "numberWithBool:", true)}),
+		unsafe.Pointer(&[2]uintptr{cvPixelFormatKey, cvMetalCompatibilityKey}), uint(2))
+	e.output = send(send(class("AVPlayerItemVideoOutput"), "alloc"), "initWithPixelBufferAttributes:", attrs)
+	send(item, "addOutput:", e.output)
+	send(e.player, "replaceCurrentItemWithPlayerItem:", item)
+	send(e.item, "release")
+	e.item, e.factor = item, factor
+	items.Store(e.item, e)
+	send(send(class("NSNotificationCenter"), "defaultCenter"), "addObserver:selector:name:object:",
+		endObserver, sel("itemPlayedToEnd:"), objc.ID(avPlayedToEnd), e.item)
+	e.state = ui.VideoLoading
+	e.seeking = false
+	if pos > 0 {
+		e.rebase.Store(int64(pos))
+		// A tolerant seek: this runs right after a new item was made, and an
+		// exact seek on a long video decodes from the key frame - seconds of
+		// work while the window shows the old picture.
+		e.seek(pos)
+	}
+	if e.playing {
+		msgSetFloat32(e.player, sel("setRate:"), e.rate)
+	}
+	return true
+}
+
+// seekExact seeks to d exactly, under mu, for the seeks the engine makes on
+// its own: where playback continues after a retime or a loop must not drift
+// by the tolerance the progress bar allows.
+func (e *avEngine) seekExact(d time.Duration) {
+	e.endsSeen = e.ends.Load()
+	zero := cmTime{Flags: cmTimeValid, Timescale: 1}
+	e.seeks.Add(1)
+	done := objc.NewBlock(func(objc.Block, bool) { e.seeks.Add(-1) })
+	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:completionHandler:"), cmTimeOf(time.Duration(float64(d)*e.factor)), zero, zero, done)
+	done.Release()
 }
 
 func (e *avEngine) Play() {
@@ -612,9 +851,11 @@ func (e *avEngine) Play() {
 	e.playing = true
 	if e.state == ui.VideoEnded {
 		e.state = ui.VideoReady
-		e.seek(0)
+		e.seekExact(0)
 	}
-	msgSetFloat32(e.player, sel("setRate:"), e.rate)
+	if e.pending == 0 {
+		msgSetFloat32(e.player, sel("setRate:"), e.rate)
+	}
 }
 
 func (e *avEngine) Pause() {
@@ -630,16 +871,28 @@ func (e *avEngine) Seek(d time.Duration) {
 	if e.state == ui.VideoEnded {
 		e.state = ui.VideoReady
 	}
+	if e.pending != 0 {
+		// A retime replaces the item once the asset knows its duration: a
+		// seek now may not land on the old item, so keep it for the new one.
+		e.seekTo, e.seeking = d, true
+		e.rebase.Store(int64(d))
+	}
 	e.seek(d)
 }
 
-// seek seeks to d exactly, under mu: an end said before is passed over.
+// seek seeks to d, in the asset's timeline, under mu, allowing the player to
+// land within seekTolerance of it.
+//
+// The tolerance is what a viewer asks for from a progress bar: an exact seek
+// decodes from the key frame before the target, which on a long video takes
+// tens of milliseconds and stalls the thread that asked (dragging seeks on
+// every move). Half a second is under what a viewer notices.
 func (e *avEngine) seek(d time.Duration) {
 	e.endsSeen = e.ends.Load()
-	zero := cmTime{Flags: cmTimeValid, Timescale: 1}
+	tolerance := cmTimeOf(seekSlack(e.factor))
 	e.seeks.Add(1)
 	done := objc.NewBlock(func(objc.Block, bool) { e.seeks.Add(-1) })
-	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:completionHandler:"), cmTimeOf(d), zero, zero, done)
+	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:completionHandler:"), cmTimeOf(time.Duration(float64(d)*e.factor)), tolerance, tolerance, done)
 	done.Release()
 }
 
@@ -652,13 +905,36 @@ func (e *avEngine) SetLoop(loop bool) {
 func (e *avEngine) SetRate(r float64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.rate = float32(r)
+	if e.state == ui.VideoFailed {
+		return
+	}
+	factor, rate := timelineFor(r)
+	e.rate = float32(rate)
+	if factor == e.factor {
+		e.pending = 0
+		e.seeking = false
+		if e.playing && e.state != ui.VideoEnded {
+			msgSetFloat32(e.player, sel("setRate:"), e.rate)
+		}
+		return
+	}
+	// The timeline has to change, which builds a composition and seeks: too
+	// much for the thread that called this, which is the one drawing the
+	// window. Pause now and let the watching goroutine do it (see poll).
+	if e.noRetime {
+		// The timeline cannot be squeezed for this asset: play at the fastest
+		// full-frame rate instead of freezing.
+		e.rate = float32(maxFullRate)
+		if e.playing && e.state != ui.VideoEnded {
+			msgSetFloat32(e.player, sel("setRate:"), e.rate)
+		}
+		return
+	}
+	e.pending = factor
+	send(e.player, "pause")
 	// The system's play button, as picture in picture's, plays at it.
 	if objc.Send[bool](e.player, sel("respondsToSelector:"), sel("setDefaultRate:")) {
 		msgSetFloat32(e.player, sel("setDefaultRate:"), e.rate)
-	}
-	if e.playing && e.state != ui.VideoEnded && e.state != ui.VideoFailed {
-		msgSetFloat32(e.player, sel("setRate:"), e.rate)
 	}
 }
 
@@ -710,7 +986,14 @@ func (e *avEngine) Close() error {
 	send(e.player, "replaceCurrentItemWithPlayerItem:", objc.ID(0))
 	send(e.item, "removeOutput:", e.output)
 	send(e.output, "release")
+	for _, o := range e.retired {
+		send(o, "release")
+	}
+	e.retired = nil
 	send(e.item, "release")
+	if e.asset != 0 {
+		send(e.asset, "release")
+	}
 	send(e.player, "release")
 	if e.delegate != 0 {
 		send(e.delegate, "release")

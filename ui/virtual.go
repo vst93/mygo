@@ -431,9 +431,64 @@ func (v *virtual[T, K]) jumpTo(y float64) {
 // the view starts, which a ScrollState keeps.
 func (v *virtual[T, K]) rowPlace() (int, float64) { return v.anchor, v.off }
 
-// setRowPlace shows row i at the top of the view, off DIPs into it.
+// hasWant reports whether the view asked the list to show a row in this
+// build (ScrollTo), which a ScrollState bound to it leaves to it.
+func (v *virtual[T, K]) hasWant() bool { return v.want >= 0 }
+
+// visibleRows are the rows the container showed in its last layout, for a
+// ScrollState bound to it to keep.
+func (v *virtual[T, K]) visibleRows() (int, int) { return v.first, v.last }
+
+// anchorKeyRows is the key of the row at the top, for a ScrollState bound to
+// the container: a view rebuilt since (an immediate-mode one rebuilds every
+// frame) puts that row back at the top, not the row at the index.
+func (v *virtual[T, K]) anchorKeyRows() any {
+	if v.n == 0 {
+		return nil
+	}
+	// The first row the view shows, as the last layout put it: the anchor
+	// row may lag a wheel notch written before the next layout.
+	i := v.first
+	if i < 0 || i >= v.n {
+		i = v.anchor
+	}
+	return v.keyOf(v.at(min(max(i, 0), v.n-1)))
+}
+
+// keyAtRows is the key of the row at index i, nil out of range.
+func (v *virtual[T, K]) keyAtRows(i int) any {
+	if i < 0 || i >= v.n {
+		return nil
+	}
+	return v.keyOf(v.at(i))
+}
+
+// setAnchorKeyRows puts the row of key k at the top, as far down as the
+// state had it, and reports whether the list still has that row.
+func (v *virtual[T, K]) setAnchorKeyRows(k any) bool {
+	if k == nil || v.n == 0 {
+		return false
+	}
+	kk, ok := k.(K)
+	if !ok {
+		return false
+	}
+	i, found := v.find(kk, v.anchor, false)
+	if !found {
+		return false
+	}
+	v.anchor, v.keyed = i, true
+	v.anchorKey = kk
+	return true
+}
+
+// setRowPlace shows row i at the top of the view, off DIPs into it. off
+// below 0 is travel up past the row, which scrollBy leaves for the rows
+// above to be measured as they come to them (layout). Clamping it here
+// loses the travel an upward notch asked for: a touchpad, which scrolls
+// the rows at once rather than gliding, could not go back up.
 func (v *virtual[T, K]) setRowPlace(i int, off float64) {
-	v.anchor, v.off, v.keyed = max(i, 0), max(off, 0), false
+	v.anchor, v.off, v.keyed = max(i, 0), off, false
 	v.upLeft = 0
 	v.dropRetained()
 	v.e.stopWheel(v.id) // the app takes over from the wheel
@@ -475,6 +530,12 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 		// bottom, measured as the rows are placed.
 		if to := v.top(v.anchor) + v.off + dy; dy > 0 && to >= v.total()-float64(v.h)-0.5 {
 			v.want, v.wantAlign, v.wantPart, v.wantFrames = v.n-1, style.End, false, 0
+			// Also put the row place at the end as estimated, so a view
+			// that rebuilds the list before the next layout (an
+			// immediate-mode one) keeps where it went: a ScrollState
+			// bound to it records the place at once.
+			v.anchor, v.off, v.keyed = v.n-1, 0, false
+			v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 		} else {
 			v.moveTo(to)
 		}
@@ -1218,6 +1279,13 @@ func (v *virtual[T, K]) layout(full bool) {
 			capped = v.showPart(v.want, v.wantY, v.wantH, t)
 		} else {
 			capped = v.scrollTo(v.want, v.wantAlign, l, t)
+		}
+		if rebuildCompat {
+			// Where the list now shows has to reach the ScrollState bound to
+			// it at once: a view rebuilt every frame re-arms it next build.
+			if t, ok := v.e.tracks.(*scrollTracks); ok {
+				t.wrote(v.id)
+			}
 		}
 		if capped && v.wantFrames < v.n/virtualMaxRows+16 {
 			// Estimates stood in for measured rows: re-aim next

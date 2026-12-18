@@ -427,6 +427,17 @@ func (e *engine) chain(id nodeID, fn func(nodeID) bool) {
 // event handles an input event of the surface, and reports whether the
 // content took it (for dragged files).
 func (e *engine) event(ev platform.SurfaceEvent) bool {
+	// An input event is a change from outside the view: a view rebuilt every
+	// frame builds again for it, and a loop that waited starts again
+	// (WakeEpoch, OnFrameIdle). A pointer move alone only counts while it
+	// presses or drags (pointerMoved says so): hover handlers that need a
+	// rebuilt view ask for one themselves.
+	if ev.Kind != platform.PointerMove {
+		e.wakes++
+	}
+	if ls, ok := e.loops.(*frameLoops); ok {
+		ls.resume()
+	}
 	e.handling++
 	defer func() {
 		// A handler closed the window: it closes as the event ends.
@@ -672,6 +683,12 @@ func (e *engine) commandShortcut(name string, run bool) bool {
 func (e *engine) pointerMoved(p Point, mods Modifiers) {
 	e.pointer, e.pointerIn = p, true
 	e.setMods(mods)
+	pressing := e.pressed != 0 || e.orphanPress || e.barDrag.id != 0 || e.gesture != nil
+	defer func() {
+		if pressing || e.pressed != 0 || e.orphanPress || e.barDrag.id != 0 || e.gesture != nil {
+			e.wakes++
+		}
+	}()
 	if e.gesture != nil && e.gesture.move(p) {
 		return
 	}
@@ -679,10 +696,37 @@ func (e *engine) pointerMoved(p Point, mods Modifiers) {
 		e.dragBar(p)
 		return
 	}
+	if e.pressed == 0 && e.orphanPress && rebuildCompat &&
+		e.pressOrphanKey == nil && e.pressOrphanLabel == "" {
+		// The element pressed was rebuilt away, with nothing naming it:
+		// what takes the press at the pointer now carries it on.
+		if next := e.pressTarget(e.hit(p)); next != 0 {
+			e.clearPressOrphan()
+			e.pressed = next
+			if e.pressButton == 0 {
+				e.setState(next, statePressed, true)
+			}
+			e.pressChain = nil
+		}
+	}
 	if e.pressed != 0 {
 		// The moves of a press tell the button pressing, as a slider
 		// moves for the primary button's alone.
-		e.pointerTo(e.pressed, PointerMove, p, e.pressButton, 0)
+		if rebuildCompat && e.n(e.pressed).flags&flagRemoved != 0 {
+			// The element pressed was rebuilt away (immediate-mode views):
+			// adopt what takes the press at the pointer now, so a drag goes
+			// on across frames.
+			if next := e.pressTarget(e.hit(p)); next != 0 {
+				e.setState(next, statePressed, true)
+				e.pressed = next
+				e.pressChain = nil
+			} else {
+				e.pressed = 0
+			}
+		}
+		if e.pressed != 0 {
+			e.pointerTo(e.pressed, PointerMove, p, e.pressButton, 0)
+		}
 		e.pressHover(p)
 		return
 	}
@@ -797,14 +841,19 @@ type pointerTracker interface {
 // track tells the hovered node's widget where the pointer is, if it
 // follows it.
 func (e *engine) track(p Point) {
-	// The innermost element following the pointer's moves hears them.
+	// An element following the pointer's moves hears them. Default: the
+	// innermost one only, as upstream. A view rebuilt every frame keeps
+	// the pointer of the window on its root as its elements are remade,
+	// so every ancestor that follows it hears the moves too.
 	for id := e.hovered; id != 0; id = e.n(id).parent {
 		if xe := e.ext[id]; xe != nil && xe.onMove != nil {
 			r := e.absRect(id)
 			at := e.unpose(id, p)
 			fn := xe.onMove
 			e.handle(func() { fn(at.X-r.X, at.Y-r.Y) })
-			break
+			if !rebuildCompat {
+				break
+			}
 		}
 	}
 	// The innermost that follows it, as an editor whose rows the pointer
@@ -838,6 +887,15 @@ func (e *engine) track(p Point) {
 	} else if c != e.cursor {
 		e.cursor = c
 		e.host.setCursor(c)
+	}
+}
+
+// RefreshHover finds what is under the pointer again, as a frame that moved
+// things does: an immediate-mode view rebuilds its elements every frame, and
+// what the pointer is over is the elements the frame before made.
+func RefreshHover() {
+	if c := top; c != nil && c != &outside {
+		c.e.rehover()
 	}
 }
 
@@ -892,10 +950,14 @@ func (e *engine) moveHover(id nodeID) {
 		if hoverHas(old, r) || !e.alive(r.id, r.gen) {
 			continue
 		}
-		if e.n(r.id).state&stateDisabled == 0 {
+		disabled := e.n(r.id).state&stateDisabled != 0 || (rebuildCompat && e.disabledIn(r.id, 0))
+		if !disabled {
 			e.setState(r.id, stateHover, true)
 		}
-		if x := e.ext[r.id]; x != nil && x.onHover != nil {
+		if x := e.ext[r.id]; x != nil && x.onHover != nil && !disabled {
+			// A disabled element takes no pointer events, as the system's
+			// disabled controls: a view of an immediate-mode app reads no
+			// hover on it either.
 			e.handle(func() { x.onHover(true) })
 		}
 	}
@@ -1057,6 +1119,10 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	if button == 2 && middlePaste != nil && middlePaste(e, target, focus, p, keep) {
 		return
 	}
+	e.clearPressOrphan()
+	if rebuildCompat {
+		e.pressIdentity(target)
+	}
 	e.pressed, e.pressButton, e.pressMods = target, button, mods
 	e.pressAt = p
 	e.pressBy = e.ptr
@@ -1071,8 +1137,16 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	if button == 0 {
 		e.setState(target, statePressed, true)
 	}
-	if clicks <= 1 || target != last && last != 0 {
+	// 默认（非 compat）下与上游一致：同一元素的连续点击才算「连击」，
+	// countBase 不重置。compat 下元素每帧重建，改按 Key/标签判同一目标。
+	if clicks <= 1 || last != 0 && (rebuildCompat && !e.samePressTarget(target, last) || !rebuildCompat && target != last) {
 		e.countBase = max(clicks-1, 0)
+	}
+	if clicks > 1 && rebuildCompat {
+		// The window told the clicks in a row itself (a tester counting
+		// them, a remote driving it): its count stands, though the
+		// element under the pointer was remade between the clicks.
+		e.countBase = 0
 	}
 	clicks = max(clicks-e.countBase, 0)
 	e.countAt = target
@@ -1149,6 +1223,23 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		e.overBars(p)
 		return
 	}
+	if e.pressed == 0 && e.orphanPress && rebuildCompat &&
+		e.pressOrphanKey == nil && e.pressOrphanLabel == "" {
+		// The element pressed was rebuilt away, with nothing naming it:
+		// the release adopts what takes the press at the pointer now. Its
+		// own pressed state was never set (it is a fresh element), so
+		// setState alone would tell no handler the press ended: what a
+		// press began hears it end.
+		e.clearPressOrphan()
+		if next := e.pressTarget(e.hit(p)); next != 0 {
+			e.pressed = next
+			e.handle(func() {
+				if x := e.ext[next]; x != nil && x.onPress != nil {
+					x.onPress(false)
+				}
+			})
+		}
+	}
 	id := e.pressed
 	if id == 0 {
 		if f := e.menuRelease; f != nil {
@@ -1160,9 +1251,35 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 	}
 	e.pressed = 0
 	e.pressBy = PointerMouse
+	e.clearPressOrphan()
 	e.setState(id, statePressed, false)
 	if e.n(id).flags&flagRemoved != 0 {
-		return
+		if !rebuildCompat {
+			// Default: the element pressed went between the press and the
+			// release, and the release tells nothing, as upstream.
+			return
+		}
+		// The view was rebuilt between the press and the release, as an
+		// immediate-mode view is every frame: adopt what takes the press
+		// at the pointer now, when it is the same kind of target.
+		if next := e.pressTarget(e.hit(p)); next != 0 {
+			e.setState(next, statePressed, false)
+			id = next
+			e.pressChain = nil
+		} else {
+			return
+		}
+	}
+	if rebuildCompat {
+		// An immediate-mode view rebuilds the pressed element between the
+		// press and the release: the release adopts what is under the
+		// pointer, which can be a child of what took the press. Clear the
+		// press from what took it too, not only from the child adopted.
+		for p := e.n(id).parent; p != 0; p = e.n(p).parent {
+			if e.n(p).state&statePressed != 0 {
+				e.setState(p, statePressed, false)
+			}
+		}
 	}
 	kind := PointerRelease
 	if canceled {
@@ -1296,8 +1413,12 @@ func (e *engine) setFocus(id nodeID, keyboard bool) {
 		return
 	}
 	if id != 0 {
-		// The focus moved: an element held back does not take it back.
+		// The focus moved: an element held back does not take it back, and
+		// the keys of the elements a rebuild took it from are moot.
 		e.focusAfter = nil
+		if rebuildCompat {
+			e.focusOrphans = nil
+		}
 	}
 	if id == e.focused {
 		if keyboard != e.focusVisible && id != 0 {
@@ -1717,6 +1838,11 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 					if x.snap != nil && precise {
 						e.snap.scrolled(id)
 					}
+					if rebuildCompat {
+						if t, ok := e.tracks.(*scrollTracks); ok {
+							t.wrote(id)
+						}
+					}
 					now, _, _ := x.virt.bar()
 					return true, now == off
 				}
@@ -1749,7 +1875,10 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 			}
 			if !precise && !e.reduceMotion {
 				// A wheel's notches glide, as browsers scroll them; a
-				// touchpad's small moves already follow the fingers.
+				// touchpad's small moves already follow the fingers. The
+				// glide adopts what is under the pointer as it eases, so
+				// the pointer follows the wheel's place.
+				e.pointer = p
 				e.wheelScroll(id, dx, dy)
 				return true, dx != 0
 			}
@@ -1862,6 +1991,11 @@ func (e *engine) scrollBy(id nodeID, dx, dy float32) {
 	x.scrollX, x.scrollY = sx, sy
 	e.moved++
 	e.flashBars(id)
+	if rebuildCompat {
+		if t, ok := e.tracks.(*scrollTracks); ok {
+			t.wrote(id)
+		}
+	}
 	// What it holds moves: it paints anew, and its children where they
 	// now are, as Painter.node sees that they moved. Nothing inside it is
 	// marked, which would cost as much as it holds.
@@ -1888,4 +2022,21 @@ func (e *engine) takesAt(id nodeID, p Point, r Rect) bool {
 		return true
 	}
 	return x.in.takes(p, r)
+}
+
+// samePressTarget reports whether a and b are the same element to count
+// clicks in a row on: a view rebuilt every frame remakes it, and its key
+// or label tells it.
+func (e *engine) samePressTarget(a, b nodeID) bool {
+	if a == b {
+		return true
+	}
+	if !rebuildCompat || a == 0 || b == 0 || a == noCount || b == noCount {
+		return false
+	}
+	if ka, kb := e.nodeKey(a), e.nodeKey(b); ka != nil && kb != nil {
+		return e.keysEqual(ka, kb)
+	}
+	la, lb := e.x(a).label, e.x(b).label
+	return la != "" && la == lb
 }
