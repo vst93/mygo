@@ -480,7 +480,11 @@ func (el Element) KeepScrollbars(keep bool) Element {
 
 // barDrag is a thumb of a scroll container's bar the pointer drags.
 type barDrag struct {
-	id         nodeID
+	id nodeID
+	// key names the container across the rebuilds of a view rebuilt every
+	// frame: the container the press started on is remade each frame, and
+	// the drag goes on on the one the rebuild made with its key.
+	key        any
 	horizontal bool
 	// start is where the pointer pressed along the bar, from the offset
 	// then, and travel how far the thumb goes for reach, how far the
@@ -817,7 +821,7 @@ func (e *engine) barPress(p Point) bool {
 	}
 	switch {
 	case along >= tStart && along < tStart+tLen:
-		e.barDrag = barDrag{id: id, horizontal: !vertical, start: along, from: off,
+		e.barDrag = barDrag{id: id, key: e.nodeKey(id), horizontal: !vertical, start: along, from: off,
 			travel: max(track-2*g.style.inset()-tLen, 0), reach: content - view}
 		if xe.motion != nil && xe.motion.tracks[propScroll] != nil {
 			// A scroll on its way stops.
@@ -892,8 +896,20 @@ func barOffsets(xe *nodeExt) (x, y float32) {
 // dragBar moves the thumb being dragged with the pointer at p.
 func (e *engine) dragBar(p Point) {
 	d := e.barDrag
+	if d.id == 0 {
+		// The container a view rebuilt every frame remade: the drag waits
+		// for setNodeKey to point it at the new node of that key.
+		if d.key == nil {
+			e.barDrag = barDrag{}
+		}
+		return
+	}
 	n := e.n(d.id)
 	if n.flags&flagRemoved != 0 {
+		if rebuildCompat && d.key != nil {
+			e.barDrag.id = 0
+			return
+		}
 		e.barDrag = barDrag{}
 		return
 	}
@@ -948,15 +964,20 @@ func dragTo(from, moved, travel, reach, now float32) float32 {
 
 // endBarDrag ends a drag of id's thumb, if one is on its way.
 func (e *engine) endBarDrag(id nodeID) {
-	if e.barDrag.id == id && id != 0 {
+	if e.barDrag.id == id && (id != 0 || e.barDrag.key != nil) {
 		e.barDrag = barDrag{}
-		e.mark(id, dirtyPaint)
-		if e.snap != nil {
-			// Let go, it rests at the nearest place.
-			e.snap.scrolled(id)
+		if id != 0 {
+			e.mark(id, dirtyPaint)
+			if e.snap != nil {
+				// Let go, it rests at the nearest place.
+				e.snap.scrolled(id)
+			}
 		}
 	}
 }
+
+// barDragging reports whether the pointer drags a scroll bar's thumb.
+func (e *engine) barDragging() bool { return e.barDrag.id != 0 || e.barDrag.key != nil }
 
 // overflowing reports whether id is a scroll container with somewhere to
 // scroll, whose bars show while the pointer is over it.
