@@ -155,3 +155,44 @@ func TestHoverRebuiltLeaves(t *testing.T) {
 		t.Errorf("遮罩撤掉后没有重新收到 OnHover(true)：%v", seen)
 	}
 }
+
+// TestScrollbarDragInRebuiltView 钉住：每帧重建的视图里，鼠标拖动滚动条
+// 的拇指要能一直拖下去。容器节点每帧换新，press 记的 nodeID 下一帧就退休
+// 了；barDrag 按元素的 Key 找回重建出来的新容器，拖动才不会第一帧就断。
+func TestScrollbarDragInRebuiltView(t *testing.T) {
+	EnableRebuildCompat()
+	defer func() { rebuildCompat = false }()
+	s := NewScrollState()
+	tick := NewSignal(uint64(0))
+	var sc Element
+	view := func() {
+		OnFrame(func(Frame) bool {
+			tick.Update(func(v uint64) uint64 { return v + 1 })
+			return true
+		})
+		Dynamic(func() {
+			tick.Get()
+			sc = ScrollView().TrackScroll(s).Key("scroll:test").KeepScrollbars(true).
+				Style(style.Width(200), style.Height(200)).Children(func() {
+				Box().Style(style.Width(200), style.Height(1200), style.NoShrink(true))
+			})
+		})
+	}
+	tt := NewTester(view, 200, 200)
+	tt.Frame()
+	g := tt.e.barGeometry(sc.node(), tt.e.absRect(sc.node()))
+	if !g.vertical {
+		t.Fatal("no vertical bar")
+	}
+	x, y := g.v.X+g.v.W/2, g.v.Y+g.v.H/2
+	tt.MoveTo(Point{x, y})
+	tt.Press(Point{x, y}, 0)
+	for i := 1; i <= 4; i++ {
+		tt.MoveTo(Point{x, y + float32(i)*20})
+		tt.Frame()
+	}
+	tt.Release(Point{x, y + 80})
+	if s.Y() <= 0 {
+		t.Errorf("dragging the thumb of a rebuilt scroll container scrolled nothing: y=%v", s.Y())
+	}
+}

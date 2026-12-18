@@ -600,6 +600,11 @@ func (e *engine) setNodeKey(id nodeID, k any) {
 		e.keys = make(map[nodeID]any)
 	}
 	e.keys[id] = k
+	if rebuildCompat && e.barDrag.id == 0 && e.barDrag.key != nil && e.keysEqual(e.barDrag.key, k) {
+		// The scroll container whose thumb is dragged, remade: the drag
+		// goes on on it.
+		e.barDrag.id = id
+	}
 	if rebuildCompat && e.pressOrphanKey != nil && e.keysEqual(e.pressOrphanKey, k) {
 		// The element the press was on, remade: it takes the press on.
 		e.pressed, e.orphanPress = id, false
@@ -847,7 +852,22 @@ func (e *engine) retire(id nodeID) {
 		e.barOver, e.barOverAxis = 0, 0
 	}
 	if e.barDrag.id == id {
-		e.barDrag = barDrag{}
+		if rebuildCompat && e.barDrag.key != nil {
+			// The element is remade with its key by a view rebuilt every
+			// frame: point the drag at the new node of that key, which
+			// the rebuild may have made already (before this old one was
+			// retired), or setNodeKey will when it makes it.
+			e.barDrag.id = 0
+			for nid, k := range e.keys {
+				if nid != id && int(nid) < len(e.nodes) && e.n(nid).flags&flagRemoved == 0 &&
+					e.keysEqual(k, e.barDrag.key) {
+					e.barDrag.id = nid
+					break
+				}
+			}
+		} else {
+			e.barDrag = barDrag{}
+		}
 	}
 	e.retired = append(e.retired, id)
 	if !e.inFrame && !e.tidyChecked {

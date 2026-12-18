@@ -683,16 +683,16 @@ func (e *engine) commandShortcut(name string, run bool) bool {
 func (e *engine) pointerMoved(p Point, mods Modifiers) {
 	e.pointer, e.pointerIn = p, true
 	e.setMods(mods)
-	pressing := e.pressed != 0 || e.orphanPress || e.barDrag.id != 0 || e.gesture != nil
+	pressing := e.pressed != 0 || e.orphanPress || e.barDragging() || e.gesture != nil
 	defer func() {
-		if pressing || e.pressed != 0 || e.orphanPress || e.barDrag.id != 0 || e.gesture != nil {
+		if pressing || e.pressed != 0 || e.orphanPress || e.barDragging() || e.gesture != nil {
 			e.wakes++
 		}
 	}()
 	if e.gesture != nil && e.gesture.move(p) {
 		return
 	}
-	if e.barDrag.id != 0 {
+	if e.barDragging() {
 		e.dragBar(p)
 		return
 	}
@@ -1251,7 +1251,7 @@ func (e *engine) pointerTo(id nodeID, k PointerEventKind, p Point, button, click
 // pressed and clicks nothing, a value dragged drops nowhere, and the
 // next press starts anew.
 func (e *engine) endPress() {
-	if e.pressed != 0 || e.gesture != nil || e.barDrag.id != 0 || e.menuRelease != nil {
+	if e.pressed != 0 || e.gesture != nil || e.barDragging() || e.menuRelease != nil {
 		e.pointerUp(e.pointer, e.pressButton, true, e.mods)
 	}
 }
@@ -1270,7 +1270,7 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 			}()
 		}
 	}
-	if p != e.pointer && (e.pressed != 0 || e.gesture != nil || e.barDrag.id != 0) {
+	if p != e.pointer && (e.pressed != 0 || e.gesture != nil || e.barDragging()) {
 		// A release away from where the pointer last moved, as one the
 		// system sent no moves before, moves the press there first: a
 		// text selected from the press to the release, an element
@@ -1287,8 +1287,8 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		e.rehover()
 		return
 	}
-	if d := e.barDrag.id; d != 0 {
-		e.endBarDrag(d)
+	if e.barDragging() {
+		e.endBarDrag(e.barDrag.id)
 		e.rehover()
 		e.overBars(p)
 		return
