@@ -988,10 +988,12 @@ func WakeEpoch() uint64 {
 
 // FrameBuildWork reports whether the frame has work a view rebuilt every
 // frame must build again for: layout or a window's content left undone, or
-// something moving or scrolling. Paint-only work — a changed color, a
-// LivePose or LiveOpacity, a drawing asking to paint again — does not
-// count: a rebuilt view whose paint-time values move needs no build for
-// them.
+// something moving. Paint-only work — a changed color, a LivePose or
+// LiveOpacity, a drawing asking to paint again — does not count: a rebuilt
+// view whose paint-time values move needs no build for them. A wheel's
+// glide does not count either: it scrolls what the frame holds in place,
+// and a view that must react to the new offset (prefetch, hover, paging)
+// asks for its own rebuild from the scroll state it reads.
 func FrameBuildWork() bool {
 	c := top
 	if c == nil || c == &outside {
@@ -1000,7 +1002,7 @@ func FrameBuildWork() bool {
 	e := c.e
 	const buildBits = (dirtyLayout | dirtyWindow) * (1 | 1<<16)
 	if len(e.moving) > 0 || len(e.beforeLayout) > 0 || len(e.tightDirty) > 0 ||
-		e.fingersMove || len(e.wheels) > 0 || len(e.again) > 0 || e.restack ||
+		e.fingersMove || len(e.again) > 0 || e.restack ||
 		e.n(e.root).dirty&buildBits != 0 || e.width != e.laidW || e.height != e.laidH {
 		return true
 	}
