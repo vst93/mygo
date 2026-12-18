@@ -233,15 +233,14 @@ func (el Element) dragSource() *dragSource {
 
 // source returns the record of id, nil when it has none or is disabled.
 func (d *dragger) source(id nodeID) *dragSource {
+	if d.e.disabledIn(id, 0) {
+		return nil
+	}
 	s := d.sources[id]
 	if s != nil {
 		n := d.e.n(id)
-		if n.gen == s.gen && n.flags&flagRemoved == 0 && n.flags&flagDisabled == 0 {
+		if n.gen == s.gen && n.flags&flagRemoved == 0 {
 			return s
-		}
-		if n.flags&flagDisabled != 0 && n.gen == s.gen && n.flags&flagRemoved == 0 {
-			// Disabled: no drag, and the record stays, as upstream's.
-			return nil
 		}
 		if !rebuildCompat || s.key == nil || !d.e.keysEqual(d.e.nodeKey(id), s.key) {
 			delete(d.sources, id)
@@ -269,12 +268,11 @@ func (d *dragger) source(id nodeID) *dragSource {
 			}
 		}
 	}
-	if s == nil || d.e.disabledIn(id, 0) {
+	if s == nil {
 		return nil
 	}
 	return s
 }
-
 func (d *dragger) lifts(id nodeID) bool { return d.source(id) != nil }
 
 func (d *dragger) dragging() bool { return d.active != nil }
