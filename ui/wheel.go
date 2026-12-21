@@ -246,11 +246,21 @@ func (e *engine) wheelContainerKeyed(p Point, key any) nodeID {
 		// One laid out: a view rebuilt every frame made its containers
 		// anew this frame, and the ones made have no size before the
 		// layout — a glide adopting one moves nothing, and waits for a
-		// frame that the next build takes away again.
+		// frame that the next build takes away again. A retained view's
+		// other components keep their layout meanwhile, so the pointer can
+		// hit them before the new container is laid out: wait for the pass
+		// after the layout instead of adopting a node that is not it.
+		pending := false
 		for id, k := range e.keys {
-			if e.keysEqual(k, key) && e.n(id).flags&flagRemoved == 0 && e.scrollContainer(id) && e.n(id).h > 0 && e.n(id).w > 0 {
-				return id
+			if e.keysEqual(k, key) && e.n(id).flags&flagRemoved == 0 && e.scrollContainer(id) {
+				if e.n(id).h > 0 && e.n(id).w > 0 {
+					return id
+				}
+				pending = true
 			}
+		}
+		if pending {
+			return 0
 		}
 		h := e.deepHit(p)
 		for id := h; id != 0; id = e.n(id).parent {
