@@ -210,8 +210,20 @@ func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, m
 				ed.caret, ed.anchor = min(old.caret, n), min(old.anchor, n)
 				ed.goal, ed.goalX = old.goal, old.goalX
 				ed.composing, ed.composeAt, ed.composeSel = old.composing, old.composeAt, old.composeSel
+				ed.tx, ed.txStep = old.tx, old.txStep
 				ed.hist = old.hist
 				ed.from, ed.to = min(old.from, n), min(old.to, n)
+				// The platform knows a text input by its client, and
+				// discards the input method's composition whenever the
+				// client changes (macOS NSTextInputClient, GTK's input
+				// context, TSF). Reusing the old editor's client and
+				// pointing it at this editor keeps that identity across
+				// the rebuild, so composing Chinese does not restart
+				// every frame.
+				if old.cl != nil {
+					old.cl.e, old.cl.id, old.cl.gen, old.cl.c = e, id, ed.gen, ed
+					ed.cl = old.cl
+				}
 			}()
 		}
 	}

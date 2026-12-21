@@ -286,10 +286,17 @@ func TestTextInputKeepsCompositionAcrossRebuilds(t *testing.T) {
 	if !ok || mr.End-mr.Start != 5 {
 		t.Fatalf("组字没有跨重建保留：marked=%+v ok=%v", mr, ok)
 	}
+	firstClient := st.Client
 	tt.Frame()
 	st = tt.TextInputState()
 	if mr, ok = st.Client.MarkedRange(); !ok || mr.End-mr.Start != 5 {
 		t.Fatalf("再一帧后组字丢了：marked=%+v ok=%v", mr, ok)
+	}
+	// The platform discards the composition whenever the text input's
+	// client changes, so the rebuilt editor must keep the same client
+	// identity too (macOS NSTextInputClient, GTK, TSF).
+	if st.Client != firstClient {
+		t.Fatal("文本输入 client 跨重建换了：平台会丢弃输入法组字")
 	}
 	// 提交组字后再输入，应按顺序接在后面。
 	tt.Type("中")
