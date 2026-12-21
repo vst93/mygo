@@ -29,6 +29,9 @@ type engine struct {
 	texts  []string
 	tcache []textCache
 	ext    []*nodeExt
+	// extPool recycles nodeExt records of retired nodes: a view rebuilt
+	// every frame makes and drops one per element per pass otherwise.
+	extPool []*nodeExt
 	// keys are the keys given to nodes (Element.Key, For, ForStore, List,
 	// Grid), kept aside from nodeExt so a keyed row group needs none of it.
 	keys map[nodeID]any

@@ -484,7 +484,14 @@ func (e *engine) overHidden(id nodeID) bool {
 func (e *engine) x(id nodeID) *nodeExt {
 	x := e.ext[id]
 	if x == nil {
-		x = &nodeExt{}
+		if n := len(e.extPool); n > 0 {
+			x = e.extPool[n-1]
+			e.extPool[n-1] = nil
+			e.extPool = e.extPool[:n-1]
+			*x = nodeExt{}
+		} else {
+			x = &nodeExt{}
+		}
 		e.ext[id] = x
 	}
 	return x
@@ -936,6 +943,8 @@ func (e *engine) recycle() {
 		}
 		if x := e.ext[id]; x != nil {
 			letGoOfLayers(x)
+			*x = nodeExt{}
+			e.extPool = append(e.extPool, x)
 		}
 		e.ext[id] = nil
 		e.free = append(e.free, id)
