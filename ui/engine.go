@@ -342,7 +342,8 @@ type engine struct {
 	// wakeFocus wakes what read where the focus is as it moves, set as a
 	// binding or a memo first reads it (readFocus): apps that never do
 	// link none of it.
-	wakeFocus func(old, id nodeID)
+	wakeFocus     func(old, id nodeID)
+	focusEpochSig *reactive.Signal[uint64]
 	// focusVisible says the focus came from the keyboard.
 	focusVisible bool
 	pointer      Point
@@ -881,6 +882,7 @@ func newEngine(h host) *engine {
 	if newTouch != nil {
 		e.touch = newTouch(e)
 	}
+	e.wakeFocus = e.focusChanged
 	return e
 }
 

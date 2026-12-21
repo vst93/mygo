@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"runtime"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -174,9 +175,43 @@ func (e *engine) readFocus(id nodeID) {
 	x := e.x(id)
 	if x.focus == nil {
 		x.focus = reactive.NewSignal(0).OwnedWrite()
-		e.wakeFocus = e.wakeFocusReaders
 	}
 	x.focus.Get()
+}
+
+// focusChanged records that the focus or its visibility moved: it wakes
+// whatever read a node's focus, and moves the window's focus epoch, which
+// retained components key on (Context.FocusEpoch).
+func (e *engine) focusChanged(old, id nodeID) {
+	bump := true
+	if old != 0 && id != 0 && old != id {
+		if ko, ok := e.focusStableKey(old); ok {
+			if ki, ok2 := e.focusStableKey(id); ok2 && ko == ki {
+				// A rebuilt view replacing the focused node by the one with
+				// the same key or label keeps the focus: no move to report.
+				bump = false
+			}
+		}
+	}
+	if bump && !e.inFrame && e.replacing == 0 {
+		if s := e.focusEpochSig; s != nil {
+			s.Update(func(v uint64) uint64 { return v + 1 })
+		}
+	}
+	e.wakeFocusReaders(old, id)
+}
+
+func (e *engine) focusStableKey(id nodeID) (string, bool) {
+	if k := e.nodeKey(id); k != nil {
+		if s, ok := k.(string); ok {
+			return "k:" + s, true
+		}
+		return "k:" + fmt.Sprint(k), true
+	}
+	if x := e.ext[id]; x != nil && x.label != "" {
+		return "l:" + x.label, true
+	}
+	return "", false
 }
 
 // wakeFocusReaders wakes what read the focus of old and id, between
