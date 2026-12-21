@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -305,5 +306,55 @@ func TestTextInputKeepsCompositionAcrossRebuilds(t *testing.T) {
 	tt.Frame()
 	if got := val.Peek(); got != "中a" {
 		t.Errorf("输入文本 = %q，应为 %q", got, "中a")
+	}
+}
+
+// TestRebuiltTextInputLeavesTypingToPlatform pins that a printable key in a
+// rebuilt view's text input is not inserted by the content itself: the
+// platform must receive it unhandled so its text event (or input method
+// composition) delivers the character at the caret instead of prepending it.
+func TestRebuiltTextInputLeavesTypingToPlatform(t *testing.T) {
+	EnableRebuildCompat()
+	defer func() { rebuildCompat = false }()
+	tick := NewSignal(uint64(0))
+	val := NewSignal("")
+	view := func() {
+		OnFrame(func(Frame) bool {
+			tick.Update(func(v uint64) uint64 { return v + 1 })
+			return true
+		})
+		Dynamic(func() {
+			tick.Get()
+			TextInputBase(val).Label("field")
+		})
+	}
+	tt := NewTester(view, 300, 80)
+	tt.Frame()
+	if err := tt.Focus("field"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Type("a")
+	if val.Peek() != "a" {
+		t.Fatalf("after typing a: %q", val.Peek())
+	}
+	tt.Frame()
+	handled := false
+	tt.e.event(platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.KeyB, Handled: &handled})
+	tt.Frame()
+	if handled {
+		t.Fatal("printable key marked handled: platform text never arrives")
+	}
+	if val.Peek() != "a" {
+		t.Fatalf("printable key typed itself: %q", val.Peek())
+	}
+	st := tt.TextInputState()
+	if st.Client == nil {
+		t.Fatal("no text input client")
+	}
+	st.Client.ReplaceText(nil, "b")
+	tt.Frame()
+	if got := val.Peek(); got != "ab" {
+		t.Errorf("after platform text: %q, want ab", got)
 	}
 }

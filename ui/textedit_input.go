@@ -604,24 +604,13 @@ func (ed *textEdit) editKey(k KeyEvent) bool {
 		ed.submit()
 	case k.Key == KeyEnter && mods == 0 && ed.multi:
 		ed.editSelection("\n", editOther)
-	case rebuildCompat && typesText(k) && k.Mods&^Shift == 0:
-		// A key that types, pressed directly: the platform normally
-		// delivers text through text events, but a tester (or a remote
-		// driving the window) may send the key alone. Insert what it
-		// types, as the platform's text events do, so a space in a field
-		// is a space and not a shortcut's or a scroll's.
-		//
-		// 只在重建兼容视图下生效：这是为了让每帧重建的即时式视图
-		// （测试器不送文本事件）也能收键，默认行为仍走平台的文本事件，
-		// 否则框架自带的按键/快捷键用例全乱。
-		r := keyRune(k.Key)
-		if k.Key == KeySpace {
-			r = ' '
-		}
-		if r != 0 {
-			ed.insert(string(r), true, 0, 0)
-		}
 	default:
+		// A printable key is left to the platform's text input: it comes
+		// back as text (or goes to the input method while composing). A
+		// compat view must not insert the key itself — the platform sees
+		// the key as handled and never delivers the text, and the direct
+		// insertion missed the selection and prepended every character
+		// (Chinese IME could not compose at all).
 		return false
 	}
 	return true
