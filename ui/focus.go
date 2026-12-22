@@ -564,6 +564,19 @@ func (c *Context) FocusTakesText() bool {
 	return active
 }
 
+// ClearFocus gives the keyboard focus up, closing an on-screen keyboard
+// the focused field showed. A phone's back key calls it first, so back
+// dismisses the keyboard before it leaves the page.
+func (c *Context) ClearFocus() {
+	if c == nil || c.e == nil {
+		return
+	}
+	c.e.handle(func() {
+		c.e.setFocus(0, false)
+		c.e.focusInput()
+	})
+}
+
 // FocusSelectsText reports whether the element with the keyboard focus is
 // text the user can select but not edit: a Selectable text or container,
 // or a text input or an editor that is read only. A press on it leaves the

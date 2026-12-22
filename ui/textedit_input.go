@@ -317,6 +317,7 @@ func (ed *textEdit) inputState() platform.TextInputState {
 		Client:        ed.client(),
 		Traits:        ed.textTraits(),
 		NoInputMethod: ed.noInputMethod,
+		ShowKeyboard: ed.shows,
 	}
 	if ed.password {
 		// Input methods read none of a password, as the system's secure
@@ -792,6 +793,10 @@ func (ed *textEdit) pointer(ev PointerEvent) {
 	ed.goal = false
 	ed.vis = visualSel{}
 	if ev.Kind == PointerPress {
+		// A press on a field asks for the on-screen keyboard even when it
+		// already has the focus: the system may have dismissed the keyboard
+		// while the focus stayed, and a tap is how a person brings it back.
+		ed.shows++
 		ed.unit = max(1, min(ev.Clicks, 3))
 		if ev.Mods&Shift != 0 && ed.unit == 1 {
 			ed.caret = i

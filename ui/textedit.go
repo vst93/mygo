@@ -44,6 +44,10 @@ type textEdit struct {
 	lines [2]int
 	// traits are what an on-screen keyboard shows for it (keyboard.go).
 	traits platform.TextTraits
+	// shows counts the requests for the on-screen keyboard to show, one for
+	// every press on the input: after the system dismissed the keyboard while
+	// the field kept the focus, a tap on it asks for the keyboard again.
+	shows uint32
 
 	// doc is the text. text is the value as the editor last wrote or read
 	// it, and bver the buffer's version doc is of.
@@ -211,6 +215,7 @@ func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, m
 				ed.goal, ed.goalX = old.goal, old.goalX
 				ed.composing, ed.composeAt, ed.composeSel = old.composing, old.composeAt, old.composeSel
 				ed.tx, ed.txStep = old.tx, old.txStep
+				ed.shows = old.shows
 				ed.hist = old.hist
 				ed.from, ed.to = min(old.from, n), min(old.to, n)
 				// The platform knows a text input by its client, and
