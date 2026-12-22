@@ -369,8 +369,10 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
                 imm.showSoftInput(surface, 0)
             }
             !c.active && was.active -> {
-                imm.hideSoftInputFromWindow(surface.windowToken, 0)
+                // Restart first, then hide: restarting after hiding lets
+                // some keyboards keep or bring back the window.
                 imm.restartInput(surface)
+                imm.hideSoftInputFromWindow(surface.windowToken, 0)
             }
             c.active -> {
                 if (c.show != was.show) imm.showSoftInput(surface, 0)

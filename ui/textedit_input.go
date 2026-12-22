@@ -310,13 +310,14 @@ func (ed *textEdit) inputState() platform.TextInputState {
 	ed.imeBase = pa
 	a, b := ed.sel()
 	st := platform.TextInputState{
-		Active: true,
-		Caret:  rectF(ed.e.posedRect(ed.id, Rect{r.X + l + cx - ed.scrollX, r.Y + t + cy - ed.scrollY, 1, ch})),
-		Text:   ed.paraText(k),
-		Start:  max(0, min(a-pa, pb-pa)),
-		End:    max(0, min(b-pa, pb-pa)),
-		Client: ed.client(),
-		Traits: ed.textTraits(),
+		Active:       true,
+		Caret:        rectF(ed.e.posedRect(ed.id, Rect{r.X + l + cx - ed.scrollX, r.Y + t + cy - ed.scrollY, 1, ch})),
+		Text:         ed.paraText(k),
+		Start:        max(0, min(a-pa, pb-pa)),
+		End:          max(0, min(b-pa, pb-pa)),
+		Client:       ed.client(),
+		Traits:       ed.textTraits(),
+		ShowKeyboard: ed.shows,
 	}
 	if ed.password {
 		// Input methods read none of a password, as the system's secure
@@ -784,6 +785,10 @@ func (ed *textEdit) pointer(ev PointerEvent) {
 	ed.goal = false
 	ed.vis = visualSel{}
 	if ev.Kind == PointerPress {
+		// A press on a field asks for the on-screen keyboard even when it
+		// already has the focus: the system may have dismissed the keyboard
+		// while the focus stayed, and a tap is how a person brings it back.
+		ed.shows++
 		ed.unit = max(1, min(ev.Clicks, 3))
 		if ev.Mods&Shift != 0 && ed.unit == 1 {
 			ed.caret = i
