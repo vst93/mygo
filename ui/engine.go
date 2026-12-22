@@ -377,6 +377,11 @@ type engine struct {
 	shortcuts []*shortcut
 	// textInput is the node a text input method edits, 0 for none.
 	textInput nodeID
+	// textShows counts requests for the on-screen keyboard while a text
+	// client of the platform's has the focus, one for every press on it:
+	// after the system dismissed the keyboard while the focus stayed, a tap
+	// brings it back as it does in a text input.
+	textShows uint32
 	// sentInput is the state last told the host, so an unchanged frame
 	// does not ask the platform again.
 	sentInput    platform.TextInputState

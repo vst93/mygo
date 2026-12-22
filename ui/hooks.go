@@ -96,7 +96,10 @@ type TextInputState struct {
 type compositionRefuser interface{ RefusesComposition() bool }
 
 // textClient makes a TextClient the element's text editor.
-type textClient struct{ tc TextClient }
+type textClient struct {
+	tc TextClient
+	e  *engine
+}
 
 func (c textClient) insert(s string, replace bool, from, to int) {
 	c.tc.InsertText(s, replace, from, to)
@@ -119,7 +122,7 @@ func (c textClient) pointerOver(x, y float32) style.CursorShape {
 func (c textClient) inputState() platform.TextInputState {
 	s := c.tc.TextInputState()
 	return platform.TextInputState{Active: true, Caret: rectF(s.Caret), Text: s.Text, Start: s.Start, End: s.End,
-		Traits: platform.TextTraits{Multiline: s.Multiline}}
+		Traits: platform.TextTraits{Multiline: s.Multiline}, ShowKeyboard: c.e.textShows}
 }
 
 // TextClient makes the element an editor that input methods type into,
@@ -145,7 +148,7 @@ func (c textClient) inputState() platform.TextInputState {
 func (el Element) TextClient(tc TextClient) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
-		e.x(id).widget = textClient{tc}
+		e.x(id).widget = textClient{tc: tc, e: e}
 		e.n(id).flags |= flagTextInput | flagFocusable | flagClickable
 		if _, ok := tc.(keyReleaser); ok {
 			e.hearReleases()
