@@ -1170,6 +1170,14 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	if i := e.layerIndex(deep); button == 0 && !keep && (i < 0 || e.layers[i].flags&layerKeepFocus == 0) {
 		e.setFocus(focus, false)
 	}
+	if button == 0 && focus != 0 && e.n(focus).flags&flagTextInput != 0 && !e.disabledIn(focus, 0) {
+		// A tap on a text-editing element, even one already focused, asks
+		// the on-screen keyboard to show again as a tap on a field does.
+		e.textShows++
+		if e.focused == focus {
+			e.updateTextInput()
+		}
+	}
 	if target == 0 {
 		return
 	}

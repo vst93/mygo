@@ -213,7 +213,7 @@ func (a *clientEditor) blur() {
 }
 
 func (a *clientEditor) inputState() platform.TextInputState {
-	st := platform.TextInputState{Active: true, Client: a, Traits: platform.TextTraits{Multiline: true}}
+	st := platform.TextInputState{Active: true, Client: a, Traits: platform.TextTraits{Multiline: true}, ShowKeyboard: a.e.textShows}
 	if o, ok := a.c.(TextInputOptions); ok {
 		st.NoInputMethod = o.NoInputMethod()
 		if o.ReadOnly() {
