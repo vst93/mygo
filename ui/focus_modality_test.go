@@ -194,3 +194,44 @@ func TestFocusNoRingOptions(t *testing.T) {
 		t.Errorf("AutoFocus: focused %v, visible %v; want focused, hidden", ok.Focused(), ok.FocusVisible())
 	}
 }
+
+// FocusVisibleWithin is FocusWithin for the focus that shows, as CSS's
+// :focus-visible with :focus-within: a click focuses without it, the
+// keyboard with it.
+func TestFocusVisibleWithin(t *testing.T) {
+	var group Element
+	tt := NewTester(func() {
+		Column().Children(func() {
+			group = Column().Children(func() {
+				Button("Inside")
+			})
+			Button("Outside")
+		})
+	}, 400, 300)
+	tt.Frame()
+	if group.FocusVisibleWithin() {
+		t.Fatal("FocusVisibleWithin before any focus")
+	}
+	tt.Key(0, KeyTab)
+	tt.Frame()
+	if !group.FocusVisibleWithin() {
+		t.Fatal("Tab to Inside: FocusVisibleWithin = false, want true")
+	}
+	if err := tt.Click("Inside"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !group.FocusWithin() {
+		t.Fatal("Click Inside: FocusWithin = false, want true")
+	}
+	if group.FocusVisibleWithin() {
+		t.Error("Click Inside: FocusVisibleWithin = true, pointer focus must not show")
+	}
+	if err := tt.Click("Outside"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if group.FocusVisibleWithin() {
+		t.Error("Click Outside: FocusVisibleWithin = true")
+	}
+}

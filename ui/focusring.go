@@ -87,6 +87,27 @@ func (el Element) FocusVisible() bool {
 	return el.c.e.focused == id && el.c.e.focusVisible
 }
 
+// FocusVisibleWithin reports whether the element or one inside it has the
+// keyboard focus and shows it, as CSS's :focus-visible with :focus-within.
+// It tracks it, as FocusVisible does.
+func (el Element) FocusVisibleWithin() bool {
+	id := el.node()
+	if id == 0 {
+		return false
+	}
+	e := el.c.e
+	e.readFocus(id)
+	if e.focused == 0 || !e.focusVisible {
+		return false
+	}
+	for f := e.focused; f != 0; f = e.n(f).parent {
+		if f == id {
+			return true
+		}
+	}
+	return false
+}
+
 // DimDisabled sets whether the element shows at half its opacity, with
 // what is inside it, while Disabled disables it, as it does by default;
 // an element disabled by one around it dims with that one. A widget that
