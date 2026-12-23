@@ -255,3 +255,35 @@ func TestTextInputInputMethodFollowsSignal(t *testing.T) {
 		}
 	}
 }
+
+// An input method that sets the selection it already has while composing,
+// as WeType's voice input does between its partial results on Android,
+// keeps the composition: the next result replaces it rather than following
+// it.
+func TestSetSelectionKeepsComposition(t *testing.T) {
+	v := NewSignal("")
+	tt := clientTester(v, true)
+	client := tt.TextInputState().Client
+	set, ok := client.(platform.TextSelectionSetter)
+	if !ok {
+		t.Fatal("the client has no SetTextSelection")
+	}
+	for _, s := range []string{"语", "语音", "语音输", "语音输入", "语音输入。"} {
+		n := UTF16Len(s)
+		client.SetMarkedText(nil, s, TextInputRange{Start: n, End: n})
+		set.SetTextSelection(client.Selection().Range)
+		tt.Frame()
+	}
+	client.ReplaceText(nil, "语音输入。")
+	tt.Frame()
+	if got := v.Peek(); got != "语音输入。" {
+		t.Errorf("value %q, want %q", got, "语音输入。")
+	}
+	// A selection elsewhere still commits what was composed.
+	client.SetMarkedText(nil, "ab", TextInputRange{Start: 2, End: 2})
+	set.SetTextSelection(TextInputRange{Start: 0, End: 0})
+	tt.Frame()
+	if _, marked := client.MarkedRange(); marked || v.Peek() != "语音输入。ab" {
+		t.Errorf("after moving the selection: value %q, marked %v; want %q, not marked", v.Peek(), marked, "语音输入。ab")
+	}
+}

@@ -924,9 +924,13 @@ func (ed *editor) UnmarkText() {
 
 // SetTextSelection moves the selection, as an on-screen keyboard's cursor
 // does (ui.TextInputSelectionSetter): to one selection, leaving what was
-// composed in as it is.
+// composed in as it is. The selection it has already keeps the composition,
+// as Android's setSelection keeps the composing span.
 func (ed *editor) SetTextSelection(r ui.TextInputRange) {
 	ed.sync()
+	if ed.markedActive && len(ed.sels) == 1 && (ui.TextInputRange{Start: min(r.Start, r.End), End: max(r.Start, r.End)}) == ed.Selection().Range {
+		return
+	}
 	ed.UnmarkText()
 	t := &ed.view.text
 	ed.setSels([]sel{ed.newSel(t.FromUTF16(r.Start), t.FromUTF16(r.End))}, revealFit)

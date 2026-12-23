@@ -837,6 +837,16 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         ): Boolean {
             val a = minOf(start, end).coerceIn(0, input.length.toInt())
             val b = maxOf(start, end).coerceIn(0, input.length.toInt())
+            if (!input.document) {
+                // A TextClient without a document (a terminal) has no
+                // selection for setSelection to replace: finishComposingText
+                // would commit the previous partial into it, then commitText
+                // would add the rewritten text again. Replace the composition
+                // in one edit instead.
+                edit(Event.textReplace(wid, false, 0, 0, text.toString()))
+                placeCursor(text.length, newCursorPosition)
+                return true
+            }
             finishComposingText()
             setSelection(a, b)
             return commitText(text, newCursorPosition)
@@ -907,7 +917,10 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         }
 
         override fun setSelection(start: Int, end: Int): Boolean {
-            edit(Event.textSelect(wid, start.toLong(), end.toLong()))
+            val a = minOf(start, end).coerceIn(0, input.length.toInt())
+            val b = maxOf(start, end).coerceIn(0, input.length.toInt())
+            if (a == input.selStart.toInt() && b == input.selEnd.toInt()) return true
+            edit(Event.textSelect(wid, a.toLong(), b.toLong()))
             return true
         }
 
