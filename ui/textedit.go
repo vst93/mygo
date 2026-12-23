@@ -44,6 +44,10 @@ type textEdit struct {
 	lines [2]int
 	// traits are what an on-screen keyboard shows for it (keyboard.go).
 	traits platform.TextTraits
+	// shows counts the requests for the on-screen keyboard to show, one for
+	// every press on the input: after the system dismissed the keyboard while
+	// the field kept the focus, a tap on it asks for the keyboard again.
+	shows uint32
 
 	// doc is the text. text is the value as the editor last wrote or read
 	// it, and bver the buffer's version doc is of.
@@ -199,6 +203,35 @@ const maxLaid = 512
 // newTextEdit returns the editor of the element id, editing value or buf.
 func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, multi bool) *textEdit {
 	ed := &textEdit{e: e, id: id, gen: e.n(id).gen, value: value, buf: buf, multi: multi, width: -1}
+	if rebuildCompat && value != nil {
+		if old := e.textEditors[value]; old != nil && old != ed {
+			// A view rebuilt every frame makes its input anew: keep the
+			// caret, selection and the input method's marked text of the
+			// one it replaces (otherwise the caret goes back to the end
+			// and composed text is dropped each frame).
+			defer func() {
+				n := ed.n()
+				ed.caret, ed.anchor = min(old.caret, n), min(old.anchor, n)
+				ed.goal, ed.goalX = old.goal, old.goalX
+				ed.composing, ed.composeAt, ed.composeSel = old.composing, old.composeAt, old.composeSel
+				ed.tx, ed.txStep = old.tx, old.txStep
+				ed.shows = old.shows
+				ed.hist = old.hist
+				ed.from, ed.to = min(old.from, n), min(old.to, n)
+				// The platform knows a text input by its client, and
+				// discards the input method's composition whenever the
+				// client changes (macOS NSTextInputClient, GTK's input
+				// context, TSF). Reusing the old editor's client and
+				// pointing it at this editor keeps that identity across
+				// the rebuild, so composing Chinese does not restart
+				// every frame.
+				if old.cl != nil {
+					old.cl.e, old.cl.id, old.cl.gen, old.cl.c = e, id, ed.gen, ed
+					ed.cl = old.cl
+				}
+			}()
+		}
+	}
 	middlePaste = (*engine).pastePrimary
 	if buf != nil {
 		snap := buf.Snapshot()
@@ -240,6 +273,18 @@ func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, m
 				ed.appChanged()
 			}
 		})
+		if rebuildCompat && value != nil {
+			if e.textEditors == nil {
+				e.textEditors = map[any]*textEdit{}
+			}
+			e.textEditors[value] = ed
+		}
+		if rebuildCompat && value != nil {
+			if e.textEditors == nil {
+				e.textEditors = map[any]*textEdit{}
+			}
+			e.textEditors[value] = ed
+		}
 		return ed
 	}
 	Effect(func() {
@@ -261,6 +306,12 @@ func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, m
 		ed.from, ed.to = min(ed.from, n), min(ed.to, n)
 		ed.appChanged()
 	})
+	if rebuildCompat && value != nil {
+		if e.textEditors == nil {
+			e.textEditors = map[any]*textEdit{}
+		}
+		e.textEditors[value] = ed
+	}
 	return ed
 }
 

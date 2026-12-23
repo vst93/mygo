@@ -34,8 +34,14 @@ type AnimatedColor struct {
 // colors as a says. It belongs to the window whose view, handler or
 // effect makes it, as an Animated does.
 func NewAnimatedColor(c style.Color, a Animation) *AnimatedColor {
+	return newAnimatedColor(c, a, true)
+}
+
+// newAnimatedColor is NewAnimatedColor, owned saying whether it stops
+// with the component, branch or row making it.
+func newAnimatedColor(c style.Color, a Animation, owned bool) *AnimatedColor {
 	a.NonMotion = true
-	return &AnimatedColor{k: NewAnimated(1, a), from: c, to: c, oklab: a.Oklab, colors: NewSignal(uint32(0))}
+	return &AnimatedColor{k: newAnimated(1, a, owned), from: c, to: c, oklab: a.Oklab, colors: NewSignal(uint32(0))}
 }
 
 // AnimateColorTo returns a color that follows target as a says, as

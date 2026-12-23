@@ -16,10 +16,15 @@ const wheelDuration = 150 * time.Millisecond
 type wheelGlide struct {
 	id           nodeID
 	gen          uint32
+	key          any
 	start        time.Time
 	dx, dy       float32
 	toX, toY     float32
 	lastX, lastY float32
+	// misses counts the frames the container was not found at the
+	// frame's start, as a view rebuilt every frame has not built it yet;
+	// the pass after the build finds it.
+	misses int
 }
 
 // wheeler is a virtual list (List, GridView), which scrolls its rows by
@@ -118,7 +123,7 @@ func (e *engine) wheelTurning(id nodeID, dx, dy float32) (tx, ty float32) {
 func (e *engine) newWheelGlide(id nodeID, now time.Time, dx, dy float32) wheelGlide {
 	x, y := e.wheelAt(id)
 	toX, toY := e.wheelIn(id, x+dx, y+dy)
-	return wheelGlide{id: id, gen: e.n(id).gen, start: now, dx: toX - x, dy: toY - y,
+	return wheelGlide{id: id, gen: e.n(id).gen, key: e.nodeKey(id), start: now, dx: toX - x, dy: toY - y,
 		toX: toX, toY: toY, lastX: x, lastY: y}
 }
 
@@ -146,6 +151,43 @@ func (e *engine) glideWheels(now time.Time) {
 	kept := e.wheels[:0]
 	for _, g := range e.wheels {
 		if !e.alive(g.id, g.gen) {
+			// The container was rebuilt away, as an immediate-mode view
+			// rebuilds every frame: adopt the one at the pointer now, so
+			// the notches go on where they would. Its key first: a
+			// rebuilt layer's content may not be laid out yet at the
+			// frame's start, so the hit under the pointer can be the
+			// window's own tree.
+			id := e.wheelContainerKeyed(e.pointer, g.key)
+			if id == 0 {
+				if rebuildCompat && g.misses < 3 {
+					// The view has not built the container this frame
+					// yet: the pass after the build finds it.
+					g.misses++
+					kept = append(kept, g)
+				}
+				continue
+			}
+			g.misses = 0
+			g.id, g.gen = id, e.n(id).gen
+			x, y := e.wheelAt(id)
+			if rebuildCompat {
+				// The container this frame made may not be laid out yet, so
+				// where it is scrolled reads 0 whatever the state holds: the
+				// distance the glide had left is what goes on from there, not
+				// its old target. An upward notch kept as an absolute target
+				// would read as a long way down from 0, and scroll the list
+				// down where the wheel turned it up.
+				restX, restY := g.toX-g.lastX, g.toY-g.lastY
+				g.toX, g.toY = x+restX, y+restY
+				g.lastX, g.lastY = x, y
+			} else {
+				g.toX, g.toY, g.lastX, g.lastY = x+g.dx, y+g.dy, x, y
+			}
+		}
+		if rebuildCompat && e.n(g.id).h == 0 {
+			// Not laid out yet, as the element this frame made is not: the
+			// glide waits for the pass after the layout.
+			kept = append(kept, g)
 			continue
 		}
 		if now.Before(g.start) {
@@ -172,6 +214,11 @@ func (e *engine) glideWheels(now time.Time) {
 		} else {
 			e.scrollBy(g.id, ddx, ddy)
 		}
+		if rebuildCompat {
+			if t, ok := e.tracks.(*scrollTracks); ok {
+				t.wroteKey(g.id, g.key)
+			}
+		}
 		g.lastX, g.lastY = e.wheelAt(g.id)
 		moved = moved || g.lastX != x0 || g.lastY != y0
 		// It stops there, or at the end of the content.
@@ -183,4 +230,80 @@ func (e *engine) glideWheels(now time.Time) {
 	if len(kept) > 0 {
 		e.rehover()
 	}
+}
+
+// scrollContainerAt returns the innermost scroll container the pointer at
+// p is over, as the wheel finds it: the element at p or one around it
+// that scrolls, for a view rebuilt since the notch came.
+// wheelContainerKeyed returns the scroll container under p, preferring
+// one whose key is key (the container a glide was given, remade by a
+// rebuild). It falls back to scrollContainerAt.
+func (e *engine) wheelContainerKeyed(p Point, key any) nodeID {
+	if rebuildCompat && key != nil {
+		// The element the view remade with that key, wherever it is: the
+		// layer's content may not be laid out yet this frame, so what is
+		// under the pointer can still be the window's own tree.
+		// One laid out: a view rebuilt every frame made its containers
+		// anew this frame, and the ones made have no size before the
+		// layout — a glide adopting one moves nothing, and waits for a
+		// frame that the next build takes away again. A retained view's
+		// other components keep their layout meanwhile, so the pointer can
+		// hit them before the new container is laid out: wait for the pass
+		// after the layout instead of adopting a node that is not it.
+		pending := false
+		for id, k := range e.keys {
+			if e.keysEqual(k, key) && e.n(id).flags&flagRemoved == 0 && e.scrollContainer(id) {
+				if e.n(id).h > 0 && e.n(id).w > 0 {
+					return id
+				}
+				pending = true
+			}
+		}
+		if pending {
+			return 0
+		}
+		h := e.deepHit(p)
+		for id := h; id != 0; id = e.n(id).parent {
+			if e.keysEqual(e.nodeKey(id), key) && e.scrollContainer(id) {
+				return id
+			}
+		}
+	}
+	return e.scrollContainerAt(p)
+}
+
+// scrollContainer reports whether id scrolls, as scrollContainerAt's walk
+// decides.
+func (e *engine) scrollContainer(id nodeID) bool {
+	if x := e.ext[id]; x != nil && (x.virt != nil || x.onScroll != nil) {
+		return true
+	}
+	sx, sy := e.style(id).scrolls()
+	return sx || sy
+}
+
+func (e *engine) scrollContainerAt(p Point) nodeID {
+	h, under := e.hitUnder(p)
+	if rebuildCompat {
+		// A layer's content (a popover's inner scroll) is what the
+		// pointer is over; hitUnder only tests the main tree and would
+		// hand the glide the window's own scroll container.
+		h = e.deepHit(p)
+		// What the view made this frame is not laid out yet, so nothing of
+		// it is hit: the glide waits for the pass after the layout
+		// (glideWheels runs again there) rather than taking the window's
+		// own tree, which does not scroll.
+		if h == 0 {
+			return 0
+		}
+	}
+	for id := h; id != 0; id = e.n(id).parent {
+		if x := e.ext[id]; x != nil && (x.virt != nil || x.onScroll != nil) {
+			return id
+		}
+		if sx, sy := e.style(id).scrolls(); sx || sy {
+			return id
+		}
+	}
+	return under
 }

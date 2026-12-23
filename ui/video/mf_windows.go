@@ -256,11 +256,11 @@ type mfEngine struct {
 	pictured, reseek bool
 	resought         int
 
-	mu        sync.Mutex
-	wake      func()
-	state     ui.VideoState
-	err       error
-	loop      bool
+	mu         sync.Mutex
+	wake       func()
+	state      ui.VideoState
+	err        error
+	loop       bool
 	seekTo     time.Duration
 	seekSince  time.Time // a seek not landed yet, until eventSeeked
 	seekActive bool      // seekTo is still the target if IsSeeking stays true after an earlier seek's eventSeeked
@@ -497,7 +497,10 @@ func (e *mfEngine) Frame(time.Time) (ui.VideoPicture, bool, bool) {
 				e.shown, changed = i, true
 				e.w, e.h = int(w), int(h)
 				e.mu.Lock()
-				if e.state == ui.VideoLoading {
+				// A delivered picture also ends a stall. After a seek MF
+				// may resume frames without another PLAYING or CANPLAY.
+				// A cached picture or a failed transfer cannot prove that.
+				if e.state == ui.VideoLoading || e.state == ui.VideoBuffering {
 					e.state = ui.VideoReady
 				}
 				e.mu.Unlock()

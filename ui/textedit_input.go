@@ -317,6 +317,7 @@ func (ed *textEdit) inputState() platform.TextInputState {
 		Client:        ed.client(),
 		Traits:        ed.textTraits(),
 		NoInputMethod: ed.noInputMethod,
+		ShowKeyboard:  ed.shows,
 	}
 	if ed.password {
 		// Input methods read none of a password, as the system's secure
@@ -613,6 +614,12 @@ func (ed *textEdit) editKey(k KeyEvent) bool {
 	case k.Key == KeyEnter && mods == 0 && ed.multi:
 		ed.editSelection("\n", editOther)
 	default:
+		// A printable key is left to the platform's text input: it comes
+		// back as text (or goes to the input method while composing). A
+		// compat view must not insert the key itself — the platform sees
+		// the key as handled and never delivers the text, and the direct
+		// insertion missed the selection and prepended every character
+		// (Chinese IME could not compose at all).
 		return false
 	}
 	return true
@@ -786,6 +793,10 @@ func (ed *textEdit) pointer(ev PointerEvent) {
 	ed.goal = false
 	ed.vis = visualSel{}
 	if ev.Kind == PointerPress {
+		// A press on a field asks for the on-screen keyboard even when it
+		// already has the focus: the system may have dismissed the keyboard
+		// while the focus stayed, and a tap is how a person brings it back.
+		ed.shows++
 		ed.unit = max(1, min(ev.Clicks, 3))
 		if ev.Mods&Shift != 0 && ed.unit == 1 {
 			ed.caret = i

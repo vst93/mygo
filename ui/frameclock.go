@@ -35,6 +35,10 @@ type FrameLoop struct {
 	fn      func(Frame) bool
 	running bool
 	gone    bool
+	// passive is a loop that waits instead of ending when its function
+	// returns false: the window asks for frames again as something
+	// outside one asks (OnFrameIdle).
+	passive bool
 	// last is when the loop last ran, or started.
 	last time.Time
 }
@@ -57,6 +61,18 @@ type FrameLoop struct {
 // Frames come only while the window shows: one hidden asks for none,
 // and the next frame's Delta then counts the time it was hidden. Tests
 // step a Tester's clock with Advance.
+// OnFrameIdle is OnFrame for a view rebuilt every frame: as fn returns
+// false the loop waits, asking for no frames, until the window asks for
+// one from outside a frame — an input event, or the app's change through
+// Window.Update — and runs again then. A view that rebuilds its whole tree
+// in every frame asks for the next only while there is something to build
+// for, rather than at the display's rate while nothing moves.
+func OnFrameIdle(fn func(f Frame) bool) *FrameLoop {
+	l := OnFrame(fn)
+	l.passive = true
+	return l
+}
+
 func OnFrame(fn func(f Frame) bool) *FrameLoop {
 	c := top
 	if c == &outside {
@@ -132,6 +148,22 @@ type frameLoops struct {
 	e       *engine
 	list    []*FrameLoop
 	scratch []*FrameLoop
+	// paused are the passive loops that asked for none: what asks for a
+	// frame from outside one starts them again.
+	paused []*FrameLoop
+}
+
+// resume starts the loops that waited, as the window asks for a frame from
+// outside one.
+func (ls *frameLoops) resume() {
+	if len(ls.paused) == 0 {
+		return
+	}
+	p := ls.paused
+	ls.paused = nil
+	for _, l := range p {
+		l.Start()
+	}
 }
 
 func (ls *frameLoops) running() bool { return len(ls.list) > 0 }
@@ -160,6 +192,9 @@ func (ls *frameLoops) run(now time.Time) {
 			l.last = now
 			if !l.fn(Frame{Now: now, Delta: d}) {
 				l.Stop()
+				if l.passive && !l.gone {
+					ls.paused = append(ls.paused, l)
+				}
 			}
 		}
 	})

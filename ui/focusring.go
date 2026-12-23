@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/egoist/mygo/internal/reactive"
 	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/style"
 )
@@ -213,4 +214,15 @@ func (p *Painter) partRing(owner nodeID, r Rect, radius float32) {
 	if e := p.e; e.focused == owner && e.focusVisible {
 		p.ringAround(owner, r, [4]float32{radius, radius, radius, radius})
 	}
+}
+
+// FocusEpoch returns a value that moves whenever the focus or its
+// visibility moves in the window. A retained component that styles focus
+// states at build time reads it in the key of what it shows.
+func (c *Context) FocusEpoch() Reader[uint64] {
+	e := c.e
+	if e.focusEpochSig == nil {
+		e.focusEpochSig = reactive.NewSignal(uint64(0)).OwnedWrite()
+	}
+	return e.focusEpochSig
 }

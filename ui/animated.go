@@ -61,6 +61,12 @@ type Animated struct {
 // effect makes it, and stops for good when the component, branch or row
 // making it goes.
 func NewAnimated(v float32, a Animation) *Animated {
+	return newAnimated(v, a, true)
+}
+
+// newAnimated is NewAnimated, owned saying whether it stops with the
+// component, branch or row making it.
+func newAnimated(v float32, a Animation, owned bool) *Animated {
 	finiteMotion("animation", float64(v))
 	checkAnimation(a)
 	c := top
@@ -70,7 +76,9 @@ func NewAnimated(v float32, a Animation) *Animated {
 	x := &Animated{e: c.e, a: a, cur: a, val: NewSignal(v).OwnedWrite(), rest: NewSignal(true).OwnedWrite()}
 	x.tr.jump([]float64{float64(v)}, c.e.time())
 	x.loop = newFrameLoop(c.e, x.step)
-	reactive.OnCleanup(x.loop.dispose)
+	if owned {
+		reactive.OnCleanup(x.loop.dispose)
+	}
 	return x
 }
 

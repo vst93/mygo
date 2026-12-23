@@ -17,11 +17,21 @@ import (
 
 // engine is a window's retained interface: its nodes, styles and what
 // they last laid out and painted.
+// focusOrphan is a key of an element that held the focus when a view
+// rebuilt it away and whether the ring showed.
+type focusOrphan struct {
+	key      any
+	keyboard bool
+}
+
 type engine struct {
 	nodes  []node
 	texts  []string
 	tcache []textCache
 	ext    []*nodeExt
+	// extPool recycles nodeExt records of retired nodes: a view rebuilt
+	// every frame makes and drops one per element per pass otherwise.
+	extPool []*nodeExt
 	// keys are the keys given to nodes (Element.Key, For, ForStore, List,
 	// Grid), kept aside from nodeExt so a keyed row group needs none of it.
 	keys map[nodeID]any
@@ -159,6 +169,11 @@ type engine struct {
 	layersDue   []queuedLayers
 	layersAfter bool
 	mergeDue    func()
+	// wakes counts the changes from outside the view: an input event or the
+	// app's change, which a view rebuilt every frame takes as the reason to
+	// build again (WakeEpoch). What the build itself asks for does not count.
+	wakes uint64
+
 	// barDrag is the scroll bar's thumb the pointer drags, barOver the
 	// scroll container whose bar it is over and which (scrollbar.go).
 	barDrag     barDrag
@@ -237,6 +252,18 @@ type engine struct {
 	theme0                                       *Theme
 
 	hovered, pressed, focused nodeID
+	// orphanPress tells a press whose element was rebuilt away (an
+	// immediate-mode view rebuilds its elements every frame): the next
+	// move or release adopts the element at the pointer.
+	orphanPress bool
+	// focusOrphans are the keys of the elements that held the focus when
+	// a rebuild took them (an immediate-mode view rebuilds every frame):
+	// the element given one of those keys takes the focus again.
+	pressOrphanKey      any
+	pressOrphanLabel    string
+	focusOrphans        []focusOrphan
+	focusOrphanKeyboard bool
+	hoveredGen          uint32
 	// primarySource and primaryText are the selection last offered as
 	// the system's PRIMARY (publishPrimary); primaryKey is what the
 	// focused editor's selection was checked at, which primaryStale says
@@ -255,6 +282,17 @@ type engine struct {
 	// hovered node went (retire), which the frame's end leaves.
 	hoverChain, hoverNext []movingRef
 	hoverLost             bool
+	// hoverOrphans are the hover handlers of nodes a view rebuilt every
+	// frame retired while the pointer was over them (retire): the element
+	// the rebuild makes with their key (or label) keeps the hover, and
+	// one that makes none is told the pointer left it (moveHover).
+	hoverOrphans []hoverOrphan
+	// textEditors are the text editors of the window by the value signal
+	// they edit, for a view rebuilt every frame: the element remade each
+	// frame takes the caret, selection and composition of the one before
+	// it (an input method's marked text would otherwise be dropped every
+	// frame).
+	textEditors map[any]*textEdit
 	// hoverMoved is moved as the hover was last found anew (rehover).
 	hoverMoved uint32
 	// pressChain is the hover's chain as the press going on first moved,
@@ -316,7 +354,8 @@ type engine struct {
 	// wakeFocus wakes what read where the focus is as it moves, set as a
 	// binding or a memo first reads it (readFocus): apps that never do
 	// link none of it.
-	wakeFocus func(old, id nodeID)
+	wakeFocus     func(old, id nodeID)
+	focusEpochSig *reactive.Signal[uint64]
 	// focusVisible says the focus came from the keyboard.
 	focusVisible bool
 	pointer      Point
@@ -338,6 +377,11 @@ type engine struct {
 	shortcuts []*shortcut
 	// textInput is the node a text input method edits, 0 for none.
 	textInput nodeID
+	// textShows counts requests for the on-screen keyboard while a text
+	// client of the platform's has the focus, one for every press on it:
+	// after the system dismissed the keyboard while the focus stayed, a tap
+	// brings it back as it does in a text input.
+	textShows uint32
 	// sentInput is the state last told the host, so an unchanged frame
 	// does not ask the platform again.
 	sentInput    platform.TextInputState
@@ -875,6 +919,7 @@ func newEngine(h host) *engine {
 	if newTouch != nil {
 		e.touch = newTouch(e)
 	}
+	e.wakeFocus = e.focusChanged
 	return e
 }
 
@@ -957,6 +1002,7 @@ func (e *engine) wake() {
 	if e.closed || e.closing || e.host == nil {
 		return
 	}
+
 	if e.unpace != nil && !e.inFrame {
 		// What asked, as a key or the wheel, would wait for the display's
 		// next refresh at the lower rate (a fifth of a second at 5 frames
@@ -973,6 +1019,73 @@ func (e *engine) wake() {
 		return
 	}
 	e.host.requestFrame()
+}
+
+// WakeEpoch returns how many changes came from outside the view: an input
+// event, or the app's change through Window.Update and Context.Post. A view
+// rebuilt every frame builds again as it changes, rather than every frame
+// while nothing does: read it in the frame's loop and build when it moved.
+//
+// What the view's own build asks for — a style set, a mark — does not count:
+// it is the build's own doing, and counting it would have the view build
+// again for what it just built.
+func WakeEpoch() uint64 {
+	if c := top; c != nil && c != &outside {
+		return c.e.wakes
+	}
+	return 0
+}
+
+// FrameBuildWork reports whether the frame has work a view rebuilt every
+// frame must build again for: layout or a window's content left undone, or
+// something moving. Paint-only work — a changed color, a LivePose or
+// LiveOpacity, a drawing asking to paint again — does not count: a rebuilt
+// view whose paint-time values move needs no build for them. A wheel's
+// glide does not count either: it scrolls what the frame holds in place,
+// and a view that must react to the new offset (prefetch, hover, paging)
+// asks for its own rebuild from the scroll state it reads.
+func FrameBuildWork() bool {
+	c := top
+	if c == nil || c == &outside {
+		return false
+	}
+	e := c.e
+	const buildBits = (dirtyLayout | dirtyWindow) * (1 | 1<<16)
+	if len(e.moving) > 0 || len(e.beforeLayout) > 0 || len(e.tightDirty) > 0 ||
+		e.fingersMove || len(e.again) > 0 || e.restack ||
+		e.n(e.root).dirty&buildBits != 0 || e.width != e.laidW || e.height != e.laidH {
+		return true
+	}
+	for _, l := range e.layers {
+		if !l.waits && e.n(l.root).dirty&buildBits != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// FrameWork reports whether the frame has work a view rebuilt every frame
+// must build again for: layout or paint the last frame left undone, or an
+// animated value on its way. A frame loop running does not count: the loop
+// itself is what asks, and a view that builds every frame would build for
+// nothing.
+func FrameWork() bool {
+	c := top
+	if c == nil || c == &outside {
+		return false
+	}
+	e := c.e
+	if len(e.moving) > 0 || len(e.beforeLayout) > 0 || len(e.tightDirty) > 0 ||
+		e.fingersMove || len(e.wheels) > 0 || len(e.again) > 0 || e.restack ||
+		e.n(e.root).dirty&workBits != 0 || e.width != e.laidW || e.height != e.laidH {
+		return true
+	}
+	for _, l := range e.layers {
+		if !l.waits && e.n(l.root).dirty&workBits != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // moves reports whether something moves from frame to frame: tracks,
@@ -1179,6 +1292,22 @@ func (e *engine) frame(now time.Time) {
 		hovered, effects = true, reactive.ReadStats().Effects
 		e.rehover()
 		e.layout()
+	}
+	if rebuildCompat && len(e.wheels) > 0 {
+		// A view rebuilt every frame makes its scroll containers anew: the
+		// glide ran before the build, on the containers that went, and moved
+		// nothing as they held no layout. What the frame laid out glides now,
+		// and the content this moved lays out again before it paints.
+		e.glideWheels(now)
+		e.layout()
+	}
+	if rebuildCompat && e.pointerIn && e.pressed == 0 {
+		// An immediate-mode view rebuilds its elements every frame: the hover
+		// chain rehover keeps holds the nodes it saw the pointer over last
+		// frame, and they were remade since. Re-resolve the pointer over the
+		// tree this frame built before painting, so a hover the pointer
+		// entered this frame shows in this frame, not the next.
+		e.hoverAt(e.pointer)
 	}
 	e.paint()
 	if e.closing {
@@ -1592,7 +1721,18 @@ func (c *Context) SetThemes(light, dark *Theme) {
 
 // Post runs fn on the main thread soon: the way to change signals from
 // another goroutine. It is safe from any goroutine.
-func (c *Context) Post(fn func()) { c.e.host.post(func() { c.e.handle(fn) }) }
+func (c *Context) Post(fn func()) {
+	e := c.e
+	e.host.post(func() {
+		e.handle(func() {
+			e.wakes++
+			if ls, ok := e.loops.(*frameLoops); ok {
+				ls.resume()
+			}
+			fn()
+		})
+	})
+}
 
 // Now returns the time: the frame's while one is being made, else the
 // window's clock, as in handlers and in what After runs (a Tester's clock
@@ -1740,6 +1880,7 @@ func (el Element) Label[V StringValue](v V) Element {
 				if x := e.x(id); x.labelBy == by {
 					x.label, x.named = s, s != ""
 					e.mark(id, dirtyAccess)
+					e.restoresPressLabel(id, s)
 				}
 			}
 		})
@@ -1885,14 +2026,35 @@ func (el Element) OnClick(fn func()) Element {
 }
 
 // OnHover runs fn with true as the pointer enters the element and false
-// as it leaves.
+// as it leaves. Handlers given more than once all run, the last given
+// first, as OnPointer's: a view rebuilt every frame (an immediate-mode
+// one) adds a handler each frame, and what the app too handles is not
+// lost with it.
 func (el Element) OnHover(fn func(in bool)) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
-		e.x(id).onHover = fn
+		if rebuildCompat {
+			e.x(id).onHover = beforeHover(fn, e.x(id).onHover)
+		} else {
+			e.x(id).onHover = fn
+		}
 		e.n(id).flags |= flagHovers
 	}
 	return el
+}
+
+// beforeHover returns a hover handler running fn, then then, if any.
+func beforeHover(fn, then func(bool)) func(bool) {
+	if then == nil {
+		return fn
+	}
+	if fn == nil {
+		return then
+	}
+	return func(in bool) {
+		fn(in)
+		then(in)
+	}
 }
 
 // OnPress runs fn with true as a press of the primary button or a finger
@@ -1901,9 +2063,22 @@ func (el Element) OnHover(fn func(in bool)) Element {
 // its media still while the pointer holds it.
 //
 //	ui.Slider(at, 0, 1).OnPress(func(down bool) { held = down })
+//
+// Pointer returns where the pointer is in the window, and whether it is
+// in it, as a view rebuilt every frame reads it where it builds.
+func Pointer() (Point, bool) {
+	e := here().e
+	return e.pointer, e.pointerIn
+}
+
 func (el Element) OnPress(fn func(down bool)) Element {
 	if id := el.node(); id != 0 {
-		el.c.e.x(id).onPress = fn
+		x := el.c.e.x(id)
+		if rebuildCompat {
+			x.onPress = beforeHover(fn, x.onPress)
+		} else {
+			x.onPress = fn
+		}
 		el.c.e.n(id).flags |= flagClickable
 	}
 	return el
@@ -1919,6 +2094,8 @@ func (el Element) OnPress(fn func(down bool)) Element {
 func (el Element) OnPointer(fn func(PointerEvent)) Element {
 	if id := el.node(); id != 0 {
 		x := el.c.e.x(id)
+		// Composition is upstream's own: an app's handler runs before what
+		// the element does with the pointer, which still runs.
 		x.onPointer, x.fingerPans = beforePointer(fn, x.onPointer), false
 		el.c.e.n(id).flags |= flagClickable
 	}

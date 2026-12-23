@@ -116,7 +116,20 @@ func (c *Context) toaster() *toaster {
 	ts.l = layer{flags: layerFill | layerTop}
 	e.toasts = ts
 	ts.push()
+	// An empty viewport lets the pointer through, as a tooltip: its layer
+	// covers the window, and would take every press outside a toast.
+	ts.inputThrough()
 	return ts
+}
+
+// inputThrough lets the pointer through the toasts' layer while none
+// shows.
+func (ts *toaster) inputThrough() {
+	if len(ts.list.Get()) == 0 {
+		ts.l.flags |= layerNoInput
+	} else {
+		ts.l.flags &^= layerNoInput
+	}
 }
 
 // push shows the toasts' layer.
@@ -201,6 +214,7 @@ func toastViewport(viewport func(v Element), toast func(t ToastParts)) {
 		ts.viewport, ts.toast = viewport, toast
 		e.popLayer(&ts.l)
 		ts.push()
+		ts.inputThrough()
 		return
 	}
 	ts := &toaster{c: c, list: NewSignalFunc[[]*toastEntry](nil, nil), viewport: viewport, toast: toast}
@@ -323,6 +337,7 @@ func (ts *toaster) add(t Toast) {
 		list = append(list, en)
 	}
 	ts.list.Set(list)
+	ts.inputThrough()
 	ts.timers()
 	// Screen readers read it out, as ARIA's status role, after what they
 	// are reading.
@@ -345,6 +360,7 @@ func (ts *toaster) close(en *toastEntry) {
 		en.cancel = nil
 	}
 	ts.list.Set(slices.Delete(slices.Clone(list), i, i+1))
+	ts.inputThrough()
 	if en.OnClose != nil {
 		en.OnClose()
 	}

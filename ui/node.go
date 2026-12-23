@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"fmt"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
+	"reflect"
 )
 
 // nodeID is the index of a node in its engine's store; 0 is none.
@@ -500,7 +502,14 @@ func (e *engine) overHidden(id nodeID) bool {
 func (e *engine) x(id nodeID) *nodeExt {
 	x := e.ext[id]
 	if x == nil {
-		x = &nodeExt{}
+		if n := len(e.extPool); n > 0 {
+			x = e.extPool[n-1]
+			e.extPool[n-1] = nil
+			e.extPool = e.extPool[:n-1]
+			*x = nodeExt{}
+		} else {
+			x = &nodeExt{}
+		}
 		e.ext[id] = x
 	}
 	return x
@@ -512,6 +521,78 @@ func (e *engine) nodeKey(id nodeID) any {
 		return nil
 	}
 	return e.keys[id]
+}
+
+// restoresFocus reports whether k is one of the keys the focus was lost
+// with, taking them out of the list and leaving the keyboard's look as it
+// was.
+func (e *engine) restoresFocus(k any) bool {
+	at := -1
+	for i, o := range e.focusOrphans {
+		if e.keysEqual(o.key, k) {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return false
+	}
+	e.focusOrphanKeyboard = e.focusOrphans[at].keyboard
+	e.focusOrphans = nil
+	return true
+}
+
+// clearPressOrphan forgets the press identity and any press waiting to be
+// taken over by a rebuilt element: a new press or a release ends it, so a
+// later build cannot adopt a stale one.
+func (e *engine) clearPressOrphan() {
+	e.orphanPress = false
+	e.pressOrphanKey = nil
+	e.pressOrphanLabel = ""
+}
+
+// pressIdentity records the key or label that names the pressed element,
+// so that the element a view rebuilt every frame makes in its place keeps
+// the press, wherever the pointer goes (a drag's capture), and the release
+// ends it.
+func (e *engine) pressIdentity(id nodeID) {
+	for ; id != 0; id = e.n(id).parent {
+		if k := e.nodeKey(id); k != nil {
+			e.pressOrphanKey, e.pressOrphanLabel = k, ""
+			return
+		}
+		if x := e.x(id); x != nil && x.label != "" {
+			e.pressOrphanKey, e.pressOrphanLabel = nil, x.label
+			return
+		}
+	}
+	e.pressOrphanKey, e.pressOrphanLabel = nil, ""
+}
+
+// restoresPressLabel gives the press back to the element the rebuild
+// made under the label the pressed one had: a slider the view remakes
+// every frame keeps the drag, and its release, without a key.
+func (e *engine) restoresPressLabel(id nodeID, label string) {
+	if !rebuildCompat || label == "" || e.pressOrphanLabel != label {
+		return
+	}
+	e.pressed, e.orphanPress = id, false
+	if e.pressButton == 0 {
+		e.setState(id, statePressed, true)
+	}
+}
+
+// keysEqual reports whether two keys name the same element: Go's == where
+// the types compare, else their printed form, as keys are told apart.
+func (e *engine) keysEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return fmt.Sprint(a) == fmt.Sprint(b)
+	}
+	return a == b
 }
 
 // setNodeKey sets id's key, clearing it when k is nil.
@@ -526,6 +607,30 @@ func (e *engine) setNodeKey(id nodeID, k any) {
 		e.keys = make(map[nodeID]any)
 	}
 	e.keys[id] = k
+	if rebuildCompat && e.barDrag.id == 0 && e.barDrag.key != nil && e.keysEqual(e.barDrag.key, k) {
+		// The scroll container whose thumb is dragged, remade: the drag
+		// goes on on it.
+		e.barDrag.id = id
+	}
+	if rebuildCompat && e.pressOrphanKey != nil && e.keysEqual(e.pressOrphanKey, k) {
+		// The element the press was on, remade: it takes the press on.
+		e.pressed, e.orphanPress = id, false
+		if e.pressButton == 0 {
+			e.setState(id, statePressed, true)
+		}
+	}
+	if rebuildCompat && len(e.focusOrphans) > 0 && e.restoresFocus(k) {
+		// The element the view remade, given a key one that held the focus
+		// had: it takes the focus back.
+		f := &heldFocus{Element{c: e.ctx, id: id, gen: e.n(id).gen}, e.n(id).gen, nil}
+		if e.heldIn(id) {
+			e.focusAfter = f
+		} else {
+			// In the same frame the element is made: the keys of the frame
+			// that follows reach it.
+			f.el.Focus()
+		}
+	}
 }
 
 // insert links id into parent before before (0 for at the end).
@@ -680,6 +785,11 @@ func (e *engine) retire(id nodeID) {
 		e.groups.retired(e, id)
 	}
 	if x := e.ext[id]; x != nil {
+		if ed, ok := x.widget.(*textEdit); ok && ed.value != nil && rebuildCompat {
+			if e.textEditors[ed.value] == ed {
+				delete(e.textEditors, ed.value)
+			}
+		}
 		if x.owner != nil {
 			x.owner.Dispose()
 		}
@@ -688,6 +798,16 @@ func (e *engine) retire(id nodeID) {
 		}
 	}
 	if e.focused == id {
+		if rebuildCompat {
+			// The element is remade by a view rebuilt: the one given its
+			// key takes the focus back.
+			if k := e.nodeKey(id); k != nil {
+				e.focusOrphans = append(e.focusOrphans, focusOrphan{k, e.focusVisible})
+				if len(e.focusOrphans) > 8 {
+					e.focusOrphans = e.focusOrphans[len(e.focusOrphans)-8:]
+				}
+			}
+		}
 		// What follows the focus hears it went nowhere in the next frame
 		// (focusGone), not as what holds it is being taken apart.
 		e.focused, e.focusLost = 0, true
@@ -711,8 +831,28 @@ func (e *engine) retire(id nodeID) {
 		e.hovered, e.hoverLost = 0, true
 		e.wake()
 	}
+	if rebuildCompat && len(e.hoverChain) > 0 && hoverHas(e.hoverChain, movingRef{id, e.n(id).gen}) {
+		// A view rebuilt every frame retires the element the pointer is
+		// over every frame: keep its hover handler by name (key or label)
+		// so the element the rebuild makes in its place keeps the hover,
+		// and one that makes none hears the pointer leave it.
+		if x := e.ext[id]; x != nil && x.onHover != nil {
+			k := e.nodeKey(id)
+			if k != nil || x.label != "" {
+				e.addHoverOrphan(hoverOrphan{key: k, label: x.label, fn: x.onHover})
+			}
+		}
+	}
 	if e.pressed == id {
+		if rebuildCompat && e.pressOrphanKey == nil && e.pressOrphanLabel == "" {
+			e.pressIdentity(id)
+		}
 		e.pressed = 0
+		if rebuildCompat {
+			// The press goes on: a move or the release adopts the element
+			// at the pointer, as a view rebuilt every frame remakes them.
+			e.orphanPress = true
+		}
 	}
 	if e.spaceHeld == id {
 		e.spaceHeld = 0
@@ -724,7 +864,22 @@ func (e *engine) retire(id nodeID) {
 		e.barOver, e.barOverAxis = 0, 0
 	}
 	if e.barDrag.id == id {
-		e.barDrag = barDrag{}
+		if rebuildCompat && e.barDrag.key != nil {
+			// The element is remade with its key by a view rebuilt every
+			// frame: point the drag at the new node of that key, which
+			// the rebuild may have made already (before this old one was
+			// retired), or setNodeKey will when it makes it.
+			e.barDrag.id = 0
+			for nid, k := range e.keys {
+				if nid != id && int(nid) < len(e.nodes) && e.n(nid).flags&flagRemoved == 0 &&
+					e.keysEqual(k, e.barDrag.key) {
+					e.barDrag.id = nid
+					break
+				}
+			}
+		} else {
+			e.barDrag = barDrag{}
+		}
 	}
 	e.retired = append(e.retired, id)
 	if !e.inFrame && !e.tidyChecked {
@@ -814,6 +969,8 @@ func (e *engine) recycle() {
 		}
 		if x := e.ext[id]; x != nil {
 			letGoOfLayers(x)
+			*x = nodeExt{}
+			e.extPool = append(e.extPool, x)
 		}
 		e.ext[id] = nil
 		e.free = append(e.free, id)
