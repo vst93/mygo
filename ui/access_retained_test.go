@@ -134,12 +134,12 @@ func TestAccessMatchStableAcrossRebuilds(t *testing.T) {
 		t.Fatalf("no node %v %q", role, label)
 		return platform.AccessNode{}
 	}
-	a := tt.Access()
+	a := tt.accessTree()
 	tabs1 := find(a, RoleTabList, "Tabs")
 	go1 := find(a, RoleButton, "Go")
 	tick.Update(func(v int) int { return v + 1 })
 	tt.Frame()
-	b := tt.Access()
+	b := tt.accessTree()
 	tabs2 := find(b, RoleTabList, "Tabs")
 	go2 := find(b, RoleButton, "Go")
 	if tabs1.ID == tabs2.ID {
