@@ -323,6 +323,9 @@ type touchPan struct {
 	// lifted says it long-pressed what drags a value (Element.Drag): its
 	// moves drag it as the pointer's do.
 	lifted bool
+	// selecting says it long-pressed a word of a text input or a text that
+	// can be selected, whose press it holds: its moves extend the selection.
+	selecting bool
 	// aimX and aimY are how far from the finger what it took is.
 	aimX, aimY float32
 	samples    [touchHistory]touchSample
@@ -508,6 +511,16 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 		if t.lifted {
 			return false
 		}
+		if t.selecting {
+			// The press it holds follows, the magnifier over it; the menu
+			// comes back as it lifts.
+			t.lx, t.ly = x, y
+			f.hideEditMenu()
+			e.ptr = PointerTouch
+			e.pointerMoved(Point{x, y}, e.mods)
+			f.magnify(x, y)
+			return true
+		}
 		if t.swallow {
 			if !t.caught || math.Hypot(float64(x-t.x0), float64(y-t.y0)) < float64(f.slop()) {
 				return true
@@ -608,9 +621,20 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			return true
 		}
 		was := *t
-		t.down, t.waiting, t.holds, t.lifted = false, false, 0, false
+		t.down, t.waiting, t.holds, t.lifted, t.selecting = false, false, 0, false, false
 		f.stopTimers()
 		f.releaseCaught(&was)
+		if was.selecting {
+			// It ends the press without a click, and the menu shows over
+			// what it chose.
+			t.lx, t.ly = x, y
+			f.cancelPress()
+			f.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
+			if e.focused != 0 {
+				f.wordChosen(e.focused)
+			}
+			return true
+		}
 		if was.lifted {
 			if g := e.gesture; g != nil && g.dragging() {
 				// It drops what it drags, as the pointer's release does.
@@ -765,6 +789,11 @@ func (f *fingers) cancel() {
 	f.releaseCaught(&was)
 	if was.panning && f.overOf(was.target) != nil {
 		f.startBounce(was.target, 0, 0)
+	}
+	if was.selecting {
+		// The selection stays as the finger left it.
+		f.t.lx, f.t.ly = was.lx, was.ly
+		f.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
 	}
 	if !was.waiting {
 		f.cancelPress()
@@ -1670,27 +1699,40 @@ func (f *fingers) flingStep(now time.Time) bool {
 // a text that can be selected, whose word it chooses, a context menu.
 func (f *fingers) longPressTarget(x, y float32) nodeID {
 	e := f.e
-	for id := e.pressHit(Point{x, y}); id != 0; id = e.n(id).parent {
-		n := e.n(id)
-		if n.flags&flagDisabled != 0 {
-			return 0
-		}
-		if n.kind == kindGroup {
-			continue
-		}
-		xe := e.ext[id]
-		if xe != nil && (xe.touch != nil && xe.touch.onLongPress != nil || xe.onMenu != nil) || n.flags&flagTextInput != 0 || e.selectsWord(id) {
-			if e.disabledIn(id, 0) {
+	p := Point{x, y}
+	find := func(start nodeID) nodeID {
+		for id := start; id != 0; id = e.n(id).parent {
+			n := e.n(id)
+			if n.flags&flagDisabled != 0 {
 				return 0
 			}
-			return id
-		}
-		if g := e.gesture; g != nil && g.lifts(id) {
-			if e.disabledIn(id, 0) {
-				return 0
+			if n.kind == kindGroup {
+				continue
 			}
-			return id
+			xe := e.ext[id]
+			if xe != nil && (xe.touch != nil && xe.touch.onLongPress != nil || xe.onMenu != nil) || n.flags&flagTextInput != 0 || e.selectsWord(id) {
+				if e.disabledIn(id, 0) {
+					return 0
+				}
+				return id
+			}
+			if g := e.gesture; g != nil && g.lifts(id) {
+				if e.disabledIn(id, 0) {
+					return 0
+				}
+				return id
+			}
 		}
+		return 0
+	}
+	deep := e.pressHit(p)
+	if id := find(deep); id != 0 {
+		return id
+	}
+	// A non-interactive overlay over a control (as a DiffView's bars box
+	// over its sides) lets the long press through to what hit finds.
+	if hit := e.hit(p); hit != 0 && !e.within(deep, hit) {
+		return find(hit)
 	}
 	return 0
 }
@@ -1734,15 +1776,23 @@ func (f *fingers) longPress() {
 		e.handle(xe.touch.onLongPress)
 	case e.n(id).flags&flagTextInput != 0:
 		// A word chosen, as a double click does, with its handles and
-		// the system's edit menu.
+		// the system's edit menu; the press goes on while the finger
+		// stays down so moving extends the selection.
+		e.ptr = PointerTouch
 		e.pointerDown(p, 0, 2, e.mods)
-		e.pointerUp(p, 0, false, e.mods)
+		if e.pressed != 0 {
+			t.selecting = true
+		}
 		f.wordChosen(id)
 	case e.selectsWord(id):
 		// The same in a text that can be selected, which takes the
-		// focus, with the system's edit menu over it.
+		// focus, with its handles and the system's edit menu, and goes
+		// on selecting while the finger stays down.
+		e.ptr = PointerTouch
 		e.pointerDown(p, 0, 2, e.mods)
-		e.pointerUp(p, 0, false, e.mods)
+		if e.pressed != 0 {
+			t.selecting = true
+		}
 		if e.focused != 0 {
 			f.wordChosen(e.focused)
 		}

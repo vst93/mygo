@@ -216,9 +216,11 @@ type textNode struct {
 
 	// selectable lets the pointer select the text; caret and anchor are
 	// the ends of the selection, unit, from and to what a press selected,
-	// as in a text input.
+	// as in a text input. finger says a finger made the selection, so it
+	// shows touch selection handles (touch_text.go).
 	selectable   bool
 	unselectable bool
+	finger       bool
 	// edge scrolls the container around while the pointer selecting
 	// drags near its edges.
 	edge          edgeScroll
@@ -640,6 +642,7 @@ func (tn *textNode) startSelection(ev PointerEvent) {
 		return
 	}
 	e.setFocus(tn.id, false)
+	tn.finger = ev.Pointer == PointerTouch
 	i := tn.indexAt(ev.X, ev.Y)
 	tn.unit = max(1, min(ev.Clicks, 3))
 	if ev.Mods&Shift != 0 && tn.unit == 1 {
@@ -810,8 +813,8 @@ func (tn *textNode) focus(in bool) {
 	if e := tn.e; !in && e.focused != 0 && e.layerIndex(e.focused) > e.layerIndex(tn.id) {
 		return
 	}
-	if !in && tn.caret != tn.anchor {
-		tn.caret, tn.anchor = 0, 0
+	if !in && (tn.caret != tn.anchor || tn.finger) {
+		tn.caret, tn.anchor, tn.finger = 0, 0, false
 		tn.e.mark(tn.id, dirtyPaint)
 	}
 }
