@@ -796,7 +796,11 @@ func (ed *textEdit) pointer(ev PointerEvent) {
 		// A press on a field asks for the on-screen keyboard even when it
 		// already has the focus: the system may have dismissed the keyboard
 		// while the focus stayed, and a tap is how a person brings it back.
-		ed.shows++
+		// A finger's request waits for the tap to lift: a swipe that begins
+		// on the field pans the page instead and shows no keyboard.
+		if ev.Pointer != PointerTouch {
+			ed.shows++
+		}
 		ed.unit = max(1, min(ev.Clicks, 3))
 		if ev.Mods&Shift != 0 && ed.unit == 1 {
 			ed.caret = i

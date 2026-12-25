@@ -106,6 +106,13 @@ type engine struct {
 		on       bool
 		id, from nodeID
 	}
+	// tapText is the text input a finger pressed that a tap focuses: a
+	// press lands on a field while a scroll may still take the finger, and
+	// a field that focused as the finger landed raised the on-screen
+	// keyboard before the finger moved a point, so a swipe starting on a
+	// field showed the keyboard. A release that clicks (a tap) focuses it
+	// then; a pan cancels it with the press.
+	tapText nodeID
 	// lastTouch says the last pointer event was a finger's: a finger
 	// hovers nothing, and only a mouse or a trackpad, as on a tablet,
 	// shows scroll bars by being over them.

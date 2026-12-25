@@ -137,3 +137,48 @@ func TestMousePressMovesFocusAsItGoesDown(t *testing.T) {
 		t.Fatal("the mouse's press left the focus in the message")
 	}
 }
+
+// A finger that lands on a text field only focuses it and raises the
+// on-screen keyboard when it lifts as a tap: a swipe that begins on the field
+// is not a tap, shows no keyboard, and leaves the field unfocused.
+func TestTouchTextInputRaisesKeyboardOnTapOnly(t *testing.T) {
+	val := NewSignal("")
+	tt := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() {
+			TextInput(val).Label("field").Style(style.Width(300), style.MinHeight(40))
+		})
+	}, 320, 480)
+	defer tt.Close()
+	r, _ := tt.Find("field")
+	p := r.Center()
+
+	// A finger that lands on the field and drags away is not a tap.
+	tt.FingerDown(p)
+	tt.FingerMove(Point{X: p.X, Y: p.Y + 30})
+	tt.FingerMove(Point{X: p.X, Y: p.Y + 90})
+	tt.FingerUp(Point{X: p.X, Y: p.Y + 90})
+	tt.Frame()
+	if got := tt.TextInputState(); got.Active {
+		t.Fatalf("a swipe from a field raised the keyboard: %+v", got)
+	}
+	if tt.Focused("field") {
+		t.Fatal("a swipe from a field focused it")
+	}
+
+	// A tap on the field: focused and the keyboard asked for.
+	tt.FingerDown(p)
+	tt.FingerUp(p)
+	tt.Frame()
+	first := tt.TextInputState()
+	if !first.Active || first.ShowKeyboard == 0 || !tt.Focused("field") {
+		t.Fatalf("a tap on a field did not raise the keyboard: %+v", first)
+	}
+
+	// A second tap asks for the keyboard again.
+	tt.FingerDown(p)
+	tt.FingerUp(p)
+	tt.Frame()
+	if second := tt.TextInputState(); !second.Active || second.ShowKeyboard <= first.ShowKeyboard {
+		t.Fatalf("a tap on the focused field did not ask again: %d -> %d", first.ShowKeyboard, second.ShowKeyboard)
+	}
+}

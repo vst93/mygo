@@ -1099,6 +1099,7 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	e.countAt = noCount
 	e.menuRelease = nil
 	e.liftFocus.on = false
+	e.tapText = 0
 	if e.tips != nil {
 		e.tips.pressed()
 	}
@@ -1169,21 +1170,37 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 			return keep
 		})
 	}
+	// A finger that lands on a field may go on to scroll the page it sits
+	// in: a field focused as the finger landed raised the on-screen
+	// keyboard before the finger moved a point, so a swipe that began on a
+	// field showed the keyboard. A tap focuses it once it lifts; a pan
+	// cancels the press and focuses nothing.
+	textTap := false
+	if button == 0 && e.byFinger && focus != 0 && e.n(focus).flags&flagTextInput != 0 && !e.disabledIn(focus, 0) {
+		if x := e.ext[focus]; x != nil {
+			_, textTap = x.widget.(*textEdit)
+		}
+	}
 	// The primary button's alone: the others, as one opening no context
 	// menu or a middle click, leave it.
 	if i := e.layerIndex(deep); button == 0 && !keep && (i < 0 || e.layers[i].flags&layerKeepFocus == 0) {
-		if e.byFinger && e.focused != 0 && focus != e.focused && e.n(e.focused).flags&flagTextInput != 0 &&
-			(focus == 0 || e.n(focus).flags&flagTextInput == 0) {
+		switch {
+		case textTap:
+			// Focused as the finger lifts in a tap (pointerUp).
+		case e.byFinger && e.focused != 0 && focus != e.focused && e.n(e.focused).flags&flagTextInput != 0 &&
+			(focus == 0 || e.n(focus).flags&flagTextInput == 0):
 			// A finger takes the focus from a text input as it lifts in a
 			// tap (pointerUp), and leaves it there as it pans or the
 			// system takes it: the keyboard hiding would move what the
 			// finger is on from under it, and the tap click nothing.
 			e.liftFocus.on, e.liftFocus.id, e.liftFocus.from = true, focus, e.focused
-		} else {
+		default:
 			e.setFocus(focus, false)
 		}
 	}
-	if button == 0 && focus != 0 && e.n(focus).flags&flagTextInput != 0 && !e.disabledIn(focus, 0) {
+	if textTap {
+		e.tapText = focus
+	} else if button == 0 && focus != 0 && e.n(focus).flags&flagTextInput != 0 && !e.disabledIn(focus, 0) {
 		// A tap on a text-editing element, even one already focused, asks
 		// the on-screen keyboard to show again as a tap on a field does.
 		e.textShows++
@@ -1316,6 +1333,20 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 					x.onPress(false)
 				}
 			})
+		}
+	}
+	// A finger's tap on a field focuses it and asks the keyboard to show,
+	// now that it lifted without panning; a pan already canceled the press.
+	if tt := e.tapText; tt != 0 {
+		e.tapText = 0
+		if !canceled && button == 0 && (e.absRect(tt).Contains(e.unpose(tt, p)) || e.holdsAt(tt, p)) {
+			e.setFocus(tt, false)
+			if x := e.ext[tt]; x != nil {
+				if ed, ok := x.widget.(*textEdit); ok {
+					ed.shows++
+				}
+			}
+			e.updateTextInput()
 		}
 	}
 	id := e.pressed

@@ -1071,6 +1071,7 @@ func (f *fingers) cancelPress() {
 	e := f.e
 	// Nor does the focus move, even where it pressed nothing.
 	e.liftFocus.on = false
+	e.tapText = 0
 	if e.pressed == 0 {
 		return
 	}
