@@ -225,10 +225,53 @@ func (f *fingers) textNodeEnds() (selEnds, bool) {
 	return s, s.startShows || s.endShows
 }
 
+// scope returns the Selectable container whose text has the focus,
+// while a finger made its selection, nil for none.
+func (f *fingers) scope() *selScope {
+	if sc := f.e.scopeOfText(f.e.focused); sc != nil && sc.finger && f.e.showsScope(sc.id) {
+		return sc
+	}
+	return nil
+}
+
+// scopeEnds returns the selection ends of the focused Selectable
+// container whose selection a finger made.
+func (f *fingers) scopeEnds() (selEnds, bool) {
+	sc := f.scope()
+	if sc == nil {
+		return selEnds{}, false
+	}
+	a, b, ok := sc.bounds()
+	if !ok {
+		return selEnds{}, false
+	}
+	var s selEnds
+	s.start, s.startShows = f.textEnd(sc, a)
+	s.end, s.endShows = f.textEnd(sc, b)
+	return s, s.startShows || s.endShows
+}
+
+// textEnd returns the line of a container's selection's end p, in the
+// content, and whether it shows: not scrolled or clipped out of what
+// holds its text.
+func (f *fingers) textEnd(sc *selScope, p textPoint) (platform.RectF, bool) {
+	e := f.e
+	lay, ox, oy := sc.layout(p.id)
+	x, y, h := lay.Caret(p.at)
+	r := Rect{ox + x, oy + y, 0, h}
+	clip := e.clipOf(p.id)
+	shows := r.X >= clip.X-1 && r.X <= clip.X+clip.W+1 && r.Y+h/2 >= clip.Y-1 && r.Y+h/2 <= clip.Y+clip.H+1
+	return rectF(e.posedRect(p.id, r)), shows
+}
+
 // ends returns the ends of the selection whose handles show: the focused
-// text input's, or a focused standalone Selectable text's.
+// text input's, a Selectable container's, or a focused standalone
+// Selectable text's.
 func (f *fingers) ends() (selEnds, bool) {
 	if _, s, _, ok := f.inputHandles(); ok {
+		return s, true
+	}
+	if s, ok := f.scopeEnds(); ok {
 		return s, true
 	}
 	return f.textNodeEnds()
@@ -336,7 +379,7 @@ func (f *fingers) handleAt(x, y float32) int {
 func (f *fingers) dragHandle(x, y float32) {
 	c, _, sel, ok := f.inputHandles()
 	if !ok {
-		if f.dragTextNodeEnd(x, y) {
+		if f.dragScopeEnd(x, y) || f.dragTextNodeEnd(x, y) {
 			f.magnify(x, y)
 		}
 		return
@@ -371,6 +414,41 @@ func (f *fingers) magnify(x, y float32) {
 	f.tx.caretAt = f.now()
 	f.e.mark(f.e.root, dirtyPaint)
 	f.e.wake()
+}
+
+// dragScopeEnd moves the end of a Selectable container's selection a
+// finger holds to the text above it, short of the other end by a
+// grapheme, as an input's, and reports whether it holds one.
+func (f *fingers) dragScopeEnd(x, y float32) bool {
+	sc := f.scope()
+	if sc == nil {
+		return false
+	}
+	a, b, ok := sc.bounds()
+	p := sc.textAt(Point{x, y - 12})
+	if !ok || p.id == 0 {
+		return false
+	}
+	fixed := a
+	switch f.tx.held {
+	case handleStart:
+		fixed = b
+		if sc.compare(p, b) >= 0 {
+			p = sc.step(b, false)
+		}
+	case handleEnd:
+		if sc.compare(p, a) <= 0 {
+			p = sc.step(a, true)
+		}
+	default:
+		return false
+	}
+	if sc.anchor != fixed || sc.caret != p {
+		sc.anchor, sc.caret, sc.unit, sc.goal = fixed, p, 1, false
+		sc.sync()
+		f.haptic("selection")
+	}
+	return true
 }
 
 // dragTextNodeEnd moves the end of a standalone Selectable text's

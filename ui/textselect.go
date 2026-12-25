@@ -50,6 +50,9 @@ type selScope struct {
 	start         [2]textPoint
 	unit          int
 	dragging      bool
+	// finger says a finger made the selection: it has handles that drag
+	// its ends (touch_text.go), which the mouse's has not.
+	finger bool
 	// edge scrolls the container around while the pointer drags near its
 	// edges.
 	edge edgeScroll
@@ -455,6 +458,7 @@ func (sc *selScope) pointer(ev PointerEvent) {
 			sc.anchor = at
 		}
 		sc.caret, sc.unit, sc.dragging, sc.goal = at, max(1, min(ev.Clicks, 3)), true, false
+		sc.finger = ev.Pointer == PointerTouch
 		if sc.unit > 1 {
 			a, b := sc.unitAt(at, sc.unit)
 			sc.anchor, sc.caret = textPoint{at.id, a}, textPoint{at.id, b}
