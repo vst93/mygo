@@ -291,6 +291,12 @@ type ownScroller interface {
 	ownScrollTo(x, y float32)
 }
 
+// ownScrollSizer is an ownScroller that knows whether its content overflows
+// its view, so a finger can pan it as it pans a scroll container.
+type ownScrollSizer interface {
+	ownScrollSize() (content, view float32, ok bool)
+}
+
 // scrollStep scrolls id by (dx, dy) on the way of a ScrollTo: a virtual
 // list by its wheel, down only.
 func (e *engine) scrollStep(id nodeID, xe *nodeExt, dx, dy float32) {

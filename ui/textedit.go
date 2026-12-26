@@ -248,7 +248,7 @@ func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, m
 	x.onScroll = ed.scrollBy
 	e.n(id).flags |= flagTextInput | flagFocusable | flagClickable
 	x.onKey = ed.key
-	x.onPointer, x.fingerPans = ed.pointer, false
+	x.onPointer, x.fingerPans = ed.pointer, true
 	x.draw = ed.draw
 	// Tab into a field selects its text, as the platforms' fields do: the
 	// keys typed then replace it.
@@ -1077,6 +1077,16 @@ func (ed *textEdit) alive() bool {
 	}
 	n := ed.e.n(ed.id)
 	return n.gen == ed.gen && n.flags&flagRemoved == 0
+}
+
+// ownScrollSize reports whether a multi-line text area has more text than
+// its view shows, so a finger pan scrolls the text instead of dragging a
+// selection across it.
+func (ed *textEdit) ownScrollSize() (content, view float32, ok bool) {
+	if !ed.multi {
+		return 0, 0, false
+	}
+	return ed.height(), ed.viewH, true
 }
 
 // ownScroll returns where a text area's text is scrolled to, or where a

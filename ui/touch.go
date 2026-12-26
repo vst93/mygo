@@ -113,6 +113,7 @@ type touchExt struct {
 	// onPinch hears two fingers pinch (OnPinch).
 	drags           panAxes
 	alwaysBounce    bool
+	noOverscroll    bool
 	keyboardDismiss bool
 	onPinch         func(Pinch)
 	// refreshing and onRefresh are a pull to refresh's (PullToRefresh).
@@ -164,6 +165,16 @@ func (el Element) OnLongPress(fn func()) Element {
 func (el Element) AlwaysBounce() Element {
 	if id := el.node(); id != 0 && overscrollKind != overscrollNone {
 		el.c.e.touchOf(id).alwaysBounce = true
+	}
+	return el
+}
+
+// NoOverscroll keeps a scroll container from bouncing or stretching past its
+// ends under a finger, so a dense list of cards scrolls without the rubber
+// band and without a stretch layer repainting it.
+func (el Element) NoOverscroll() Element {
+	if id := el.node(); id != 0 {
+		el.c.e.touchOf(id).noOverscroll = true
 	}
 	return el
 }
@@ -801,8 +812,15 @@ func (f *fingers) scrollsAlong(id nodeID) (v, h bool) {
 	if n.kind == kindGroup || xe == nil {
 		return false, false
 	}
-	bounce := overscrollKind != overscrollNone && xe.touch != nil && xe.touch.alwaysBounce
+	noOver := xe.touch != nil && xe.touch.noOverscroll
+	bounce := overscrollKind != overscrollNone && xe.touch != nil && xe.touch.alwaysBounce && !noOver
 	pull := bounce || xe.touch != nil && xe.touch.refreshing != nil
+	if xe.widget != nil {
+		if sz, ok := xe.widget.(ownScrollSizer); ok {
+			content, view, fits := sz.ownScrollSize()
+			return fits && content > view+0.5 || pull, false
+		}
+	}
 	if vl := virtualList(xe); vl != nil {
 		_, content, view := vl.bar()
 		return content > view+0.5 || pull, false
@@ -1199,6 +1217,27 @@ func (f *fingers) panAxis(id nodeID, axis int, d float32, momentum bool) bool {
 			off2, _, _ := vl.bar()
 			went = float32(off2 - off)
 		}
+	} else if o, ok := xe.widget.(ownScroller); ok {
+		x0, y0 := o.ownScroll()
+		if fn := xe.onScroll; fn != nil {
+			if axis == 0 {
+				e.handle(func() { fn(d, 0) })
+			} else {
+				e.handle(func() { fn(0, d) })
+			}
+		} else {
+			if axis == 0 {
+				o.ownScrollTo(x0+d, y0)
+			} else {
+				o.ownScrollTo(x0, y0+d)
+			}
+		}
+		x1, y1 := o.ownScroll()
+		if axis == 0 {
+			went = x1 - x0
+		} else {
+			went = y1 - y0
+		}
 	} else {
 		x0, y0 := xe.scrollX, xe.scrollY
 		if axis == 0 {
@@ -1229,6 +1268,14 @@ func (f *fingers) panAxis(id nodeID, axis int, d float32, momentum bool) bool {
 func (f *fingers) canOverscroll(id nodeID, axis int) bool {
 	if overscrollKind == overscrollNone {
 		return false
+	}
+	if xe := f.e.ext[id]; xe != nil && xe.touch != nil && xe.touch.noOverscroll {
+		return false
+	}
+	if xe := f.e.ext[id]; xe != nil && xe.widget != nil {
+		if _, ok := xe.widget.(ownScroller); ok {
+			return false
+		}
 	}
 	v, h := f.scrollsAlong(id)
 	if axis == 0 {
