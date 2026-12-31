@@ -1176,7 +1176,7 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	// field showed the keyboard. A tap focuses it once it lifts; a pan
 	// cancels the press and focuses nothing.
 	textTap := false
-	if button == 0 && e.byFinger && focus != 0 && e.n(focus).flags&flagTextInput != 0 && !e.disabledIn(focus, 0) {
+	if button == 0 && e.byFinger && clicks <= 1 && focus != 0 && e.n(focus).flags&flagTextInput != 0 && !e.disabledIn(focus, 0) {
 		if x := e.ext[focus]; x != nil {
 			_, textTap = x.widget.(*textEdit)
 		}
